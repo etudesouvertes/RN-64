@@ -3,3 +3,6 @@ out/
 .vs/
 *.user
 dist/
+
+# Reaper が保存のたびに作る控え
+demo/Backups/

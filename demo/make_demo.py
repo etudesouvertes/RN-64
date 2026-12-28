@@ -232,5 +232,6 @@ VOLUME = 1.0
 # RN-64 の音色 (Factory Kit)。Reaper が書き出したもの。空にすると、Reaper は「プラグインがない」と扱って音が出ない
 STATE = ['        ' + l.strip() for l in open(os.path.join(HERE, 'factory_state.txt'))]
 build(os.path.join(HERE, 'RN-64 Demo.rpp'), VOLUME)
+assert open(os.path.join(HERE, 'RN-64 Demo.rpp'), encoding='utf-8').read().count('<VST ') == 1  # 音源は 1 台だけ
 if len(sys.argv) > 1: build(sys.argv[1], VOLUME, sys.argv[2])
 print(f'{BARS * SEC:.0f} s')
