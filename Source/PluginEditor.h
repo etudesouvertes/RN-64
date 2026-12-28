@@ -41,12 +41,23 @@ private:
     void selectPad (int);
     void timerCallback() override;
 
+    // キットとパッドのメニュー
+    void showKitMenu();
+    void showPadMenu();
+    void chooseFile (bool kit, bool save);
+    void useFile (bool kit, bool save, const juce::File&);
+    void refreshNames();
+
     RN64Processor& proc;
     Look look;
     std::vector<std::unique_ptr<PadView>> pads;
     std::array<Knob, 3> global;               // Resonance・React・Output
     std::array<Knob, kPadKnobs> padKnobs;     // 選んでいるパッドのつまみ。選び直すと、つなぎ先のパラメーターを替える
     int selected = -1;
+    juce::TextButton kitButton, padButton { "Pad..." };
+    std::unique_ptr<juce::FileChooser> chooser;
+    std::array<juce::File, 2> lastFolder;  // [0] パッド、[1] キット
+    int shownNames = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RN64Editor)
 };

@@ -46,12 +46,36 @@ public:
     // 画面から叩く (どのスレッドからでもよい)
     void strikeFromUI (int pad, float velocity) { uiStrike[(size_t) pad].store (velocity); }
 
+    // キットとパッドのファイル (KitFile.h)。どれもメッセージスレッドから呼ぶ。
+    // 戻り値は、うまくいけば空、だめなら理由 (そのときは何も変わらない)。notice には、読めたが知らせたいことが入る
+    juce::String saveKit (const juce::File&);
+    juce::String loadKit (const juce::File&, juce::String& notice);
+    juce::String savePad (int pad, const juce::File&);
+    juce::String loadPad (int pad, const juce::File&, juce::String& notice);
+    void loadFactoryKit();
+    void loadFactoryPad (int pad, int source);
+    bool canUndoLoad() const { return ! undoState.isEmpty(); }
+    void undoLoad();  // 最後の読み込みの前に戻す。もう一度呼ぶと、読み込んだ後に戻る
+
+    juce::String kitName() const { const juce::ScopedLock l (nameLock); return kit; }
+    juce::String padName (int pad) const { const juce::ScopedLock l (nameLock); return names[(size_t) pad]; }
+    std::atomic<int> nameVersion { 0 };  // 名前が変わるたびに増える (画面用)
+
     juce::AudioProcessorValueTreeState apvts;
     std::array<std::atomic<float>, kPads> motion {};  // 各パッドの今の揺れの大きさ (画面用)
 
 private:
     void pushParams();
     void strike (int pad, float velocity);
+    juce::RangedAudioParameter* padParam (int pad, const char* id) const { return apvts.getParameter (padParamId (pad, id)); }
+    void setNames (const juce::String& kitName, const std::array<juce::String, kPads>&);
+    void setPadName (int pad, const juce::String&);
+    void keepForUndo() { undoState.reset(); getStateInformation (undoState); }
+
+    juce::CriticalSection nameLock;  // DAW は、画面とは別のスレッドで状態を読み書きすることがある
+    juce::String kit;
+    std::array<juce::String, kPads> names;
+    juce::MemoryBlock undoState;
 
     rn64::Engine engine { kPads };
     std::array<std::array<std::atomic<float>*, kPadKnobs>, kPads> raw {};

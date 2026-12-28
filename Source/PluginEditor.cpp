@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "KitFile.h"
 
 namespace
 {
@@ -66,7 +67,7 @@ void RN64Editor::PadView::paint (juce::Graphics& g)
     const auto& kit = rn64::factoryKit()[(size_t) index];
     g.setColour (kInk);
     g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-    g.drawText (kit.name, getLocalBounds().withTrimmedTop (6), juce::Justification::centred);
+    g.drawFittedText (proc.padName (index), getLocalBounds().withTrimmedTop (6).reduced (8, 28), juce::Justification::centred, 2, 0.8f);
     g.setColour (kInk.withAlpha (0.65f));
     g.setFont (juce::FontOptions (12.0f));
     g.drawText (juce::String::charToString ((juce::juce_wchar) kKeys[index]) + "  /  " + juce::String (kit.note),
@@ -87,7 +88,16 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
     for (size_t i = 0; i < 3; ++i) { setUpKnob (global[i], names[i].second); attach (global[i], names[i].first); }
     for (size_t i = 0; i < kPadKnobs; ++i) setUpKnob (padKnobs[i], padParamDefs()[i].name);
     for (int i = 0; i < RN64Processor::kPads; ++i) addAndMakeVisible (*pads.emplace_back (std::make_unique<PadView> (*this, i)));
+    for (auto* b : { &kitButton, &padButton })
+    {
+        b->setWantsKeyboardFocus (false);
+        b->setMouseClickGrabsKeyboardFocus (false);
+        addAndMakeVisible (*b);
+    }
+    kitButton.onClick = [this] { showKitMenu(); };
+    padButton.onClick = [this] { showPadMenu(); };
     selectPad (0);
+    refreshNames();
     setWantsKeyboardFocus (true);
     setSize (kSideX + kSideW + kMargin, kHead + 4 * (kPadH + kGap) + kMargin - kGap + 36);
     startTimerHz (40);
@@ -121,8 +131,86 @@ void RN64Editor::selectPad (int pad)
     repaint();
 }
 
+// 名前が変わったら描き直す (DAW が状態を戻したときも)
+void RN64Editor::refreshNames()
+{
+    const int v = proc.nameVersion.load();
+    if (v == shownNames) return;
+    shownNames = v;
+    kitButton.setButtonText (proc.kitName());
+    repaint();
+}
+
+// 保存用のフォルダーにあるファイルを、メニューから直接選べるようにする
+static void addFiles (juce::PopupMenu& menu, bool kit, std::function<void (juce::File)> use)
+{
+    auto files = KitFile::folder (kit).findChildFiles (juce::File::findFiles, false, juce::String ("*") + (kit ? KitFile::kKitExt : KitFile::kPadExt));
+    std::sort (files.begin(), files.end(), [] (const juce::File& a, const juce::File& b) { return a.getFileName().compareNatural (b.getFileName()) < 0; });
+    if (files.isEmpty()) return;
+    menu.addSeparator();
+    menu.addSectionHeader (kit ? "Saved kits" : "Saved pads");
+    for (int i = 0; i < juce::jmin (200, files.size()); ++i) menu.addItem (files[i].getFileNameWithoutExtension(), [use, f = files[i]] { use (f); });
+}
+
+void RN64Editor::showKitMenu()
+{
+    juce::PopupMenu m;
+    m.addItem ("Save kit...", [this] { chooseFile (true, true); });
+    m.addItem ("Open kit...", [this] { chooseFile (true, false); });
+    m.addItem ("Undo last load", proc.canUndoLoad(), false, [this] { proc.undoLoad(); refreshNames(); });
+    m.addSeparator();
+    m.addItem ("Factory Kit", [this] { proc.loadFactoryKit(); refreshNames(); });
+    addFiles (m, true, [this] (juce::File f) { useFile (true, false, f); });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (kitButton).withDeletionCheck (*this));
+}
+
+void RN64Editor::showPadMenu()
+{
+    juce::PopupMenu m, factory;
+    for (int i = 0; i < rn64::kKitPads; ++i)
+        factory.addItem (rn64::factoryKit()[(size_t) i].name, [this, i] { proc.loadFactoryPad (selected, i); refreshNames(); });
+    m.addSectionHeader ("Pad " + juce::String (selected + 1) + ": " + proc.padName (selected));
+    m.addItem ("Save pad...", [this] { chooseFile (false, true); });
+    m.addItem ("Open pad...", [this] { chooseFile (false, false); });
+    m.addItem ("Undo last load", proc.canUndoLoad(), false, [this] { proc.undoLoad(); refreshNames(); });
+    m.addSeparator();
+    m.addSubMenu ("Factory sounds", factory);
+    addFiles (m, false, [this] (juce::File f) { useFile (false, false, f); });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (padButton).withDeletionCheck (*this));
+}
+
+void RN64Editor::chooseFile (bool kit, bool save)
+{
+    const juce::String ext (kit ? KitFile::kKitExt : KitFile::kPadExt);
+    auto dir = lastFolder[kit ? 1 : 0];
+    if (! dir.isDirectory()) { dir = KitFile::folder (kit); dir.createDirectory(); }
+    const auto name = juce::File::createLegalFileName (kit ? proc.kitName() : proc.padName (selected));
+    chooser = std::make_unique<juce::FileChooser> (juce::String (save ? "Save " : "Open ") + (kit ? "kit" : "pad"), save ? dir.getChildFile (name + ext) : dir, "*" + ext);
+    const auto mode = juce::FileBrowserComponent::canSelectFiles
+                     | (save ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting : juce::FileBrowserComponent::openMode);
+    chooser->launchAsync (mode, [this, kit, save, ext] (const juce::FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (f == juce::File()) return;
+        if (save && ! f.hasFileExtension (ext)) f = f.getSiblingFile (f.getFileName() + ext);  // 名前に点があっても削らない
+        lastFolder[kit ? 1 : 0] = f.getParentDirectory();
+        useFile (kit, save, f);
+    });
+}
+
+void RN64Editor::useFile (bool kit, bool save, const juce::File& f)
+{
+    juce::String notice;
+    const auto error = kit ? (save ? proc.saveKit (f) : proc.loadKit (f, notice))
+                           : (save ? proc.savePad (selected, f) : proc.loadPad (selected, f, notice));
+    refreshNames();
+    if (error.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "RN-64", error, {}, this);
+    else if (notice.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "RN-64", notice, {}, this);
+}
+
 void RN64Editor::timerCallback()
 {
+    refreshNames();
     for (auto& v : pads)
     {
         // 小さな共鳴も見えるように、対数の目盛りで光らせる (-60 dB〜0 dB)
@@ -147,7 +235,7 @@ void RN64Editor::paint (juce::Graphics& g)
     g.setColour (kInk);
     g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
     g.drawText ("RN-64", kMargin, 0, 100, kHead, juce::Justification::centredLeft);
-    g.drawText (rn64::factoryKit()[(size_t) selected].name, kPanelX + 12, 0, 240, kHead, juce::Justification::centredLeft);
+    g.drawText (proc.padName (selected), kPanelX + 12, 0, kPanelW - 110, kHead, juce::Justification::centredLeft);
     g.setColour (kDim);
     g.setFont (juce::FontOptions (13.0f));
     g.drawText ("Etudes ouvertes - prototype", kMargin + 88, 2, 300, kHead, juce::Justification::centredLeft);
@@ -162,6 +250,8 @@ void RN64Editor::resized()
         k.label.setBounds (r.removeFromTop (18));
         k.slider.setBounds (r);
     };
+    kitButton.setBounds (kMargin + 4 * (kPadW + kGap) - kGap - 200, 9, 200, 26);
+    padButton.setBounds (kPanelX + kPanelW - 84, 9, 84, 26);
     const int rowH = (getHeight() - kMargin - kHead + kGap) / 4;
     for (int p = 0; p < (int) pads.size(); ++p)
         pads[(size_t) p]->setBounds (kMargin + (p % 4) * (kPadW + kGap), kHead + (3 - p / 4) * rowH, kPadW, rowH - kGap);

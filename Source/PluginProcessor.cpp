@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "KitFile.h"
 
 using rn64::PadParams;
 
@@ -75,10 +76,21 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     return layout;
 }
 
+static const juce::String kFactoryName { "Factory Kit" };
+
+static std::array<juce::String, RN64Processor::kPads> factoryNames()
+{
+    std::array<juce::String, RN64Processor::kPads> n;
+    for (size_t p = 0; p < n.size(); ++p) n[p] = rn64::factoryKit()[p].name;
+    return n;
+}
+
 RN64Processor::RN64Processor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "RN64", makeLayout())
 {
+    kit = kFactoryName;
+    names = factoryNames();
     rawCoupling = apvts.getRawParameterValue ("coupling");
     rawReact = apvts.getRawParameterValue ("react");
     rawOutput = apvts.getRawParameterValue ("output");
@@ -160,13 +172,173 @@ void RN64Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
 
 void RN64Processor::getStateInformation (juce::MemoryBlock& dest)
 {
-    if (auto xml = apvts.copyState().createXml()) copyXmlToBinary (*xml, dest);
+    auto state = apvts.copyState();
+    {
+        const juce::ScopedLock l (nameLock);
+        state.setProperty ("kitName", kit, nullptr);
+        for (int p = 0; p < kPads; ++p) state.setProperty (juce::Identifier (padParamId (p, "name")), names[(size_t) p], nullptr);
+    }
+    if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
 
 void RN64Processor::setStateInformation (const void* data, int size)
 {
-    if (auto xml = getXmlFromBinary (data, size))
-        if (xml->hasTagName (apvts.state.getType())) apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    auto xml = getXmlFromBinary (data, size);
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return;
+    const auto state = juce::ValueTree::fromXml (*xml);
+    apvts.replaceState (state);
+    // 名前を保存していなかったころの状態では、同梱のキットの名前にする
+    auto n = factoryNames();
+    for (int p = 0; p < kPads; ++p) n[(size_t) p] = KitFile::cleanName (state.getProperty (juce::Identifier (padParamId (p, "name"))).toString(), n[(size_t) p]);
+    setNames (KitFile::cleanName (state.getProperty ("kitName").toString(), kFactoryName), n);
+}
+
+void RN64Processor::setNames (const juce::String& kitName, const std::array<juce::String, kPads>& n)
+{
+    {
+        const juce::ScopedLock l (nameLock);
+        kit = kitName;
+        names = n;
+    }
+    ++nameVersion;
+}
+
+void RN64Processor::setPadName (int pad, const juce::String& name)
+{
+    {
+        const juce::ScopedLock l (nameLock);
+        names[(size_t) pad] = name;
+    }
+    ++nameVersion;
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+}
+
+static const char* const kGlobalIds[] { "coupling", "react", "output" };
+
+juce::String RN64Processor::saveKit (const juce::File& file)
+{
+    const auto name = KitFile::cleanName (file.getFileNameWithoutExtension(), "Untitled");
+    const juce::var root (KitFile::newRoot (KitFile::kKitFormat, name));
+    auto* globals = new juce::DynamicObject();
+    for (auto* id : kGlobalIds) globals->setProperty (id, KitFile::toVar (*apvts.getParameter (id)));
+    root.getDynamicObject()->setProperty ("params", juce::var (globals));
+    juce::Array<juce::var> list;
+    for (int p = 0; p < kPads; ++p)
+    {
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("name", padName (p));
+        o->setProperty ("mute", padParam (p, "mute")->getValue() > 0.5f);
+        auto* v = new juce::DynamicObject();
+        for (auto& d : padParamDefs()) v->setProperty (d.id, KitFile::toVar (*padParam (p, d.id)));
+        o->setProperty ("params", juce::var (v));
+        list.add (juce::var (o));
+    }
+    root.getDynamicObject()->setProperty ("pads", list);
+    const auto error = KitFile::write (file, root);
+    if (error.isEmpty())
+    {
+        std::array<juce::String, kPads> n;
+        for (int p = 0; p < kPads; ++p) n[(size_t) p] = padName (p);
+        setNames (name, n);
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+    }
+    return error;
+}
+
+juce::String RN64Processor::loadKit (const juce::File& file, juce::String& notice)
+{
+    juce::var root;
+    if (const auto error = KitFile::read (file, KitFile::kKitFormat, root); error.isNotEmpty()) return error;
+    const auto* list = root.getProperty ("pads", {}).getArray();
+    if (list == nullptr || list->isEmpty()) return "This kit file has no pads:\n" + file.getFullPathName();
+
+    KitFile::Values values;
+    const auto globals = root.getProperty ("params", {});
+    for (auto* id : kGlobalIds)
+    {
+        auto* prm = apvts.getParameter (id);
+        values.add (prm, globals.getProperty (id, {}), prm->getDefaultValue());
+    }
+    auto n = factoryNames();
+    for (int p = 0; p < kPads; ++p)
+    {
+        const auto pad = p < list->size() ? (*list)[p] : juce::var();
+        const auto params = pad.getProperty ("params", {});
+        n[(size_t) p] = KitFile::cleanName (pad.getProperty ("name", {}).toString(), n[(size_t) p]);
+        values.add (padParam (p, "mute"), pad.getProperty ("mute", {}), 0.0f);
+        for (auto& d : padParamDefs())
+        {
+            auto* prm = padParam (p, d.id);
+            values.add (prm, params.getProperty (d.id, {}), prm->getDefaultValue());
+        }
+    }
+    keepForUndo();
+    values.apply();
+    setNames (KitFile::cleanName (file.getFileNameWithoutExtension(), "Untitled"), n);
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+    notice = values.notice (root);
+    return {};
+}
+
+juce::String RN64Processor::savePad (int pad, const juce::File& file)
+{
+    const auto name = KitFile::cleanName (file.getFileNameWithoutExtension(), "Untitled");
+    const juce::var root (KitFile::newRoot (KitFile::kPadFormat, name));
+    auto* v = new juce::DynamicObject();
+    for (auto& d : padParamDefs()) v->setProperty (d.id, KitFile::toVar (*padParam (pad, d.id)));
+    root.getDynamicObject()->setProperty ("params", juce::var (v));
+    const auto error = KitFile::write (file, root);
+    if (error.isEmpty()) setPadName (pad, name);
+    return error;
+}
+
+juce::String RN64Processor::loadPad (int pad, const juce::File& file, juce::String& notice)
+{
+    juce::var root;
+    if (const auto error = KitFile::read (file, KitFile::kPadFormat, root); error.isNotEmpty()) return error;
+    const auto params = root.getProperty ("params", {});
+    if (! params.isObject()) return "This pad file has no settings:\n" + file.getFullPathName();
+    KitFile::Values values;
+    const PadParams def;  // 足りない値は、どのパッドに読んでも同じになるように、音源の初期値にする
+    for (auto& d : padParamDefs())
+    {
+        auto* prm = padParam (pad, d.id);
+        values.add (prm, params.getProperty (d.id, {}), prm->convertTo0to1 (def.*d.field));
+    }
+    keepForUndo();
+    values.apply();
+    setPadName (pad, KitFile::cleanName (file.getFileNameWithoutExtension(), "Untitled"));
+    notice = values.notice (root);
+    return {};
+}
+
+void RN64Processor::loadFactoryKit()
+{
+    keepForUndo();
+    for (auto* p : getParameters()) if (p->getValue() != p->getDefaultValue()) p->setValueNotifyingHost (p->getDefaultValue());
+    setNames (kFactoryName, factoryNames());
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+}
+
+void RN64Processor::loadFactoryPad (int pad, int source)
+{
+    keepForUndo();
+    const auto& from = rn64::factoryKit()[(size_t) source];
+    for (auto& d : padParamDefs())
+    {
+        auto* prm = padParam (pad, d.id);
+        prm->setValueNotifyingHost (prm->convertTo0to1 (from.p.*d.field));
+    }
+    setPadName (pad, from.name);
+}
+
+void RN64Processor::undoLoad()
+{
+    if (! canUndoLoad()) return;
+    const auto previous = undoState;
+    keepForUndo();
+    setStateInformation (previous.getData(), (int) previous.getSize());
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
 juce::AudioProcessorEditor* RN64Processor::createEditor() { return new RN64Editor (*this); }
