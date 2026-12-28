@@ -53,7 +53,9 @@ private:
 
     rn64::Engine engine { kPads };
     std::array<std::array<std::atomic<float>*, 12>, kPads> raw {};
+    std::array<std::atomic<float>*, kPads> rawMute {};
     std::atomic<float>* rawCoupling = nullptr;
+    std::atomic<float>* rawReact = nullptr;
     std::atomic<float>* rawOutput = nullptr;
     std::array<std::atomic<float>, kPads> uiStrike {};
     juce::SmoothedValue<float> outGain { 1.0f };

@@ -123,12 +123,14 @@ int main (int argc, char** argv)
                         return pp; };
                     for (int p = 0; p < n; ++p) e.setPad (p, rnd());
                     e.setCoupling (1);
+                    e.setReact (trial % 3 == 0 ? 0.0f : u (g));
                     if (trial % 2) e.testRateScale = 80;  // 半分は、つまみの上限の 80 倍の結合で
                     e.prepare (fs);
                     std::vector<float> L (256), R (256);
                     for (int b = 0; b < (int) (1.5 * fs / 256); ++b)
                     {
                         if (b % 8 == 0) e.strike ((int) (u (g) * (float) n), u (g));
+                        if (b % 50 == 0) e.setReact (u (g));
                         if (b % 40 == 0) e.setPad ((int) (u (g) * (float) n), rnd());  // 鳴らしながら素材・音程・重さを動かす
                         e.render (L.data(), R.data(), 256);
                         // 重さをかけて、叩いた強さと比べられる量にする
@@ -171,7 +173,7 @@ int main (int argc, char** argv)
                 else { s += text ("%.0f%%: %.1f dB  ", c * 100, db (r / own)); ok = ok && r > last; last = r; }
             }
             d = "others vs own " + s;
-            return ok;
+            return ok && last > own * 0.18;  // 100 % で -15 dB より大きく
         } });
 
     checks.push_back ({ "pitch with coupling", [] (std::string& d)
@@ -190,6 +192,35 @@ int main (int argc, char** argv)
             }
         d = "cents: " + s;
         return worst < 50;
+    } });
+
+    // キックが、鳴っている金属の響きをどれだけ作り変えるか: 一緒に鳴らした音と「別々に鳴らした音の和」との差を、金属の余韻と比べる
+    checks.push_back ({ "React: kick reshapes the metal", [] (std::string& d)
+    {
+        std::string s; double at0 = 0, at100 = 0;
+        for (float react : { 0.0f, 0.5f, 1.0f })
+        {
+            auto go = [react] (std::vector<Hit> h) {
+                Engine e (3); loadKit (e, 3); e.setCoupling (0.5f); e.setReact (react); e.prepare (48000);
+                return play (e, h, 1.2, 48000); };
+            auto diff = go ({ { 0, 2, 1 }, { 0.3, 0, 1 } });
+            const auto metal = go ({ { 0, 2, 1 } }), kick = go ({ { 0.3, 0, 1 } });
+            for (size_t i = 0; i < diff.size(); ++i) diff[i] -= metal[i] + kick[i];
+            const double r = db (rms (diff, 14400, 57600) / rms (metal, 14400, 57600));
+            (react == 0 ? at0 : at100) = r;
+            s += text ("%.0f%%: %.1f dB  ", react * 100, r);
+        }
+        d = "changed part vs metal tail " + s;
+        return at100 > at0 + 8;
+    } });
+
+    checks.push_back ({ "React needs Resonance", [] (std::string& d)
+    {
+        Engine e (3); loadKit (e, 3); e.setReact (1); e.prepare (48000);
+        play (e, { { 0, 0, 1.0f } }, 0.5, 48000);
+        const double a = e.pad (1).energy() + e.pad (2).energy();
+        d = text ("others' energy at Resonance 0: %g", a);
+        return a == 0;
     } });
 
     std::vector<char> pass (checks.size());
@@ -233,6 +264,43 @@ int main (int argc, char** argv)
             auto L = play (e, beat, 7, 48000, &R);
             std::printf ("beat coupling %3d%%: peak %.1f dB\n", c, db (std::max (peak (L, 0, L.size()), peak (R, 0, R.size()))));
             writeWav (dir + text ("/beat_coupling_%03d.wav", c), L, R, 48000);
+        }
+    }
+    if (argc > 1)
+    {
+        const std::string dir = argv[1];
+        auto write = [&] (const std::string& name, int resonance, int react, bool muteKick, const std::vector<Hit>& h, double secs)
+        {
+            Engine e (3); loadKit (e, 3);
+            if (muteKick) { auto pp = protoKit()[0].p; pp.level = 0; e.setPad (0, pp); }
+            e.setCoupling ((float) resonance / 100); e.setReact ((float) react / 100); e.prepare (48000);
+            std::vector<float> R;
+            auto L = play (e, h, secs, 48000, &R);
+            std::printf ("%-28s peak %.1f dB\n", name.c_str(), db (std::max (peak (L, 0, L.size()), peak (R, 0, R.size()))));
+            writeWav (dir + "/" + name + ".wav", L, R, 48000);
+        };
+        // キックだけのリズム
+        std::vector<Hit> kicks, metalKicks, groove;
+        for (int bar = 0; bar < 2; ++bar)
+            for (auto h : std::initializer_list<Hit> { { 0, 0, 1 }, { 0.375, 0, 0.6f }, { 0.75, 0, 0.8f }, { 1.25, 0, 1 }, { 1.5, 0, 0.5f } })
+                kicks.push_back ({ bar * 2.0 + h.t, h.pad, h.vel });
+        // 小節の頭で金属を鳴らし、その響きの中でキックを打つ。後半はキックの位置だけを変える
+        for (int bar = 0; bar < 4; ++bar)
+        {
+            const double b = bar * 2.0;
+            metalKicks.push_back ({ b, 2, 1 });
+            for (double t : bar < 2 ? std::vector<double> { 0.5, 1.0, 1.5 } : std::vector<double> { 0.375, 0.75, 1.125, 1.625 }) metalKicks.push_back ({ b + t, 0, 1 });
+            for (auto h : std::initializer_list<Hit> { { 0, 0, 1 }, { 0.25, 2, 0.8f }, { 0.5, 1, 0.9f }, { 0.75, 2, 0.6f }, { 0.875, 0, 0.8f }, { 1.25, 0, 0.9f }, { 1.375, 2, 0.7f }, { 1.5, 1, 1 }, { 1.875, 1, 0.35f } })
+                groove.push_back ({ b + h.t, h.pad, h.vel });
+        }
+        write ("kick_only_000", 0, 0, false, kicks, 5.5);
+        write ("kick_only_050", 50, 0, false, kicks, 5.5);
+        write ("kick_only_100", 100, 0, false, kicks, 5.5);
+        write ("kick_only_100_kick_muted", 100, 0, true, kicks, 5.5);
+        for (int react : { 0, 50, 100 })
+        {
+            write (text ("react_%03d_metal_and_kicks", react), 50, react, false, metalKicks, 10);
+            write (text ("react_%03d_groove", react), 50, react, false, groove, 10);
         }
     }
     std::printf ("%s\n", ok ? "all ok" : "FAILED");

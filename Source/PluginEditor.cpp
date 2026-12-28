@@ -12,6 +12,11 @@ RN64Editor::Look::Look()
     setColour (juce::Slider::textBoxTextColourId, kInk);
     setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     setColour (juce::Label::textColourId, kDim);
+    setColour (juce::TextButton::buttonColourId, kBack);
+    setColour (juce::TextButton::buttonOnColourId, kGlow);
+    setColour (juce::TextButton::textColourOffId, kDim);
+    setColour (juce::TextButton::textColourOnId, kBack);
+    setColour (juce::ComboBox::outlineColourId, kLine);
 }
 
 void RN64Editor::Look::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float a0, float a1, juce::Slider& s)
@@ -32,6 +37,22 @@ void RN64Editor::Look::drawRotarySlider (juce::Graphics& g, int x, int y, int w,
     g.setColour (kInk);
     g.drawLine ({ c.getPointOnCircumference (rad * 0.35f, a), c.getPointOnCircumference (rad * 0.8f, a) }, 2.0f);
 }
+
+static juce::TextButton& prepareMute (juce::TextButton& b)
+{
+    b.setClickingTogglesState (true);
+    b.setWantsKeyboardFocus (false);
+    b.setMouseClickGrabsKeyboardFocus (false);
+    return b;
+}
+
+RN64Editor::PadView::PadView (RN64Processor& pr, int i)
+    : proc (pr), index (i), muteAttachment (pr.apvts, padParamId (i, "mute"), prepareMute (mute))
+{
+    addAndMakeVisible (mute);
+}
+
+void RN64Editor::PadView::resized() { mute.setBounds (getWidth() - 60, 8, 52, 22); }
 
 void RN64Editor::PadView::paint (juce::Graphics& g)
 {
@@ -60,6 +81,7 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
 {
     setLookAndFeel (&look);
     addKnob ("coupling", "Resonance");
+    addKnob ("react", "React");
     addKnob ("output", "Output");
     for (int i = 0; i < RN64Processor::kPads; ++i)
     {
@@ -130,9 +152,10 @@ void RN64Editor::resized()
         const int x = kGap + p * (kPadW + kGap), y = kHead + kPadH + kGap;
         pads[(size_t) p]->setBounds (x, kHead, kPadW, kPadH);
         for (int i = 0; i < 12; ++i)
-            place ((size_t) (2 + p * 12 + i), { x + (i % 3) * kPadW / 3, y + (i / 3) * kKnobH, kPadW / 3, kKnobH - 4 });
+            place ((size_t) (3 + p * 12 + i), { x + (i % 3) * kPadW / 3, y + (i / 3) * kKnobH, kPadW / 3, kKnobH - 4 });
     }
     const int sx = getWidth() - kSideW - kGap;
     place (0, { sx, kHead, kSideW, kPadH });
-    place (1, { sx + kSideW / 2 - 42, kHead + kPadH + kGap, 84, kKnobH - 4 });
+    place (1, { sx + kSideW / 2 - 55, kHead + kPadH + kGap, 110, kKnobH + 22 });
+    place (2, { sx + kSideW / 2 - 42, kHead + kPadH + kGap + 3 * kKnobH, 84, kKnobH - 4 });
 }

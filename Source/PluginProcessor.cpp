@@ -57,6 +57,7 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     layout.add (makeParam ("coupling", "Resonance", 0, 1, 0.5f, 0.5f, "%"));
+    layout.add (makeParam ("react", "React", 0, 1, 0.5f, 0, "%"));
     layout.add (makeParam ("output", "Output", 0, 2, 1, 0.8f, "x"));
     for (int p = 0; p < RN64Processor::kPads; ++p)
     {
@@ -64,6 +65,8 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
         auto group = std::make_unique<juce::AudioProcessorParameterGroup> ("pad" + juce::String (p + 1), kit.name, " | ");
         for (auto& d : padParamDefs())
             group->addChild (makeParam (padParamId (p, d.id), juce::String (kit.name) + " " + d.name, d.lo, d.hi, d.centre, kit.p.*d.field, d.unit));
+        // ミュートしたパッドは音だけが消え、叩けばほかのパッドを揺らす (共鳴だけを聴くため)
+        group->addChild (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { padParamId (p, "mute"), 1 }, juce::String (kit.name) + " Mute", false));
         layout.add (std::move (group));
     }
     return layout;
@@ -74,10 +77,12 @@ RN64Processor::RN64Processor()
       apvts (*this, nullptr, "RN64", makeLayout())
 {
     rawCoupling = apvts.getRawParameterValue ("coupling");
+    rawReact = apvts.getRawParameterValue ("react");
     rawOutput = apvts.getRawParameterValue ("output");
     for (int p = 0; p < kPads; ++p)
     {
         for (size_t i = 0; i < 12; ++i) raw[(size_t) p][i] = apvts.getRawParameterValue (padParamId (p, padParamDefs()[i].id));
+        rawMute[(size_t) p] = apvts.getRawParameterValue (padParamId (p, "mute"));
         uiStrike[(size_t) p] = -1.0f;
     }
 }
@@ -90,11 +95,13 @@ bool RN64Processor::isBusesLayoutSupported (const BusesLayout& l) const
 void RN64Processor::pushParams()
 {
     engine.setCoupling (rawCoupling->load());
+    engine.setReact (rawReact->load());
     outGain.setTargetValue (rawOutput->load());
     for (int p = 0; p < kPads; ++p)
     {
         PadParams pp;
         for (size_t i = 0; i < 12; ++i) pp.*padParamDefs()[i].field = raw[(size_t) p][i]->load();
+        if (rawMute[(size_t) p]->load() > 0.5f) pp.level = 0;
         engine.setPad (p, pp);
     }
 }

@@ -19,12 +19,15 @@ private:
     };
     struct PadView : juce::Component
     {
-        PadView (RN64Processor& pr, int i) : proc (pr), index (i) {}
+        PadView (RN64Processor&, int);
+        void resized() override;
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
         RN64Processor& proc;
         int index;
         float glow = 0;
+        juce::TextButton mute { "Mute" };
+        juce::AudioProcessorValueTreeState::ButtonAttachment muteAttachment;
     };
     struct Knob
     {
@@ -38,7 +41,7 @@ private:
     RN64Processor& proc;
     Look look;
     std::vector<std::unique_ptr<PadView>> pads;
-    std::vector<std::unique_ptr<Knob>> knobs;  // 先頭の 2 つが全体、残りはパッドごとに 12 個
+    std::vector<std::unique_ptr<Knob>> knobs;  // 先頭の 3 つが全体、残りはパッドごとに 12 個
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RN64Editor)
 };

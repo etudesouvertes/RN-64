@@ -32,6 +32,20 @@ int main (int argc, char** argv)
     a.processBlock (buf, none);
     ok &= report ("strike from the editor", buf.getMagnitude (0, 512) > 0);
 
+    // ミュートしたキックは、自分の音だけが消えて、ほかのパッドを揺らす
+    a.processBlock (buf, off);
+    a.apvts.getParameter ("p01_mute")->setValueNotifyingHost (1.0f);
+    for (int i = 0; i < 20; ++i) a.processBlock (buf, none);
+    a.strikeFromUI (0, 1.0f);
+    float with = 0, without = 0;
+    for (int i = 0; i < 20; ++i) { a.processBlock (buf, none); with = juce::jmax (with, buf.getMagnitude (0, 512)); }
+    a.processBlock (buf, off);
+    a.apvts.getParameter ("coupling")->setValueNotifyingHost (0.0f);
+    for (int i = 0; i < 20; ++i) a.processBlock (buf, none);
+    a.strikeFromUI (0, 1.0f);
+    for (int i = 0; i < 20; ++i) { a.processBlock (buf, none); without = juce::jmax (without, buf.getMagnitude (0, 512)); }
+    ok &= report ("muted kick leaves only the resonance", with > 0.01f && without == 0);
+
     a.apvts.getParameter ("p02_tune")->setValueNotifyingHost (0.7f);
     a.apvts.getParameter ("coupling")->setValueNotifyingHost (0.9f);
     juce::MemoryBlock state;

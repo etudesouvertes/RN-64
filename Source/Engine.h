@@ -7,6 +7,8 @@
 //   u_p には、サンプルの前と後の速度の平均を使う（2×2 の連立で解く）。このとき ½v² + ½ω² q_n q_(n-1) の和が結合では厳密に変わらず、
 //   dt ω < 2 なら正なので、結合をどれだけ強くしても発散しない。後の速度だけで解くと、強い結合で発散した（試験 stability で確認）。
 //   ばねでつなぐ方式は、強くすると音程が 200 セントほどずれたのでやめた（2026-12-28）。
+// React: どれかのパッドを叩いた瞬間に結合が開き、すぐ閉じる。結合全体に、時間で動く倍率 g をかける。
+//   F_p = g (a_p β - b_p α)、α・β も g 倍の a・b で作るので、g をどう動かしても上の性質 (エネルギーを作らない) は変わらない。
 // 総当たりではないので、計算量はパッド数に比例する。
 #pragma once
 #ifdef _MSC_VER
@@ -326,14 +328,23 @@ public:
         fs = sampleRate;
         for (auto& p : pads) { p.prepare (fs); p.snapToTarget(); }
         coupling = couplingTarget;
+        react = reactTarget;
+        openTarget = open = 0;
         chunkLeft = 0;
         stale = true;
     }
-    void reset() { for (auto& p : pads) p.reset(); }
+    void reset() { for (auto& p : pads) p.reset(); openTarget = open = 0; }
 
     void setPad (int p, const PadParams& pp) { pads[(size_t) p].setTarget (pp); }
     void setCoupling (float c) { couplingTarget = std::clamp (c, 0.0f, 1.0f); }
-    void strike (int p, float velocity) { if (p >= 0 && p < size()) pads[(size_t) p].strike (velocity); }
+    // 0 = 結合はいつも同じ強さ、1 = ふだんは閉じていて、叩いた瞬間だけ開く
+    void setReact (float r) { reactTarget = std::clamp (r, 0.0f, 1.0f); }
+    void strike (int p, float velocity)
+    {
+        if (p < 0 || p >= size()) return;
+        pads[(size_t) p].strike (velocity);
+        openTarget = std::max (openTarget, std::clamp (velocity, 0.0f, 1.0f));
+    }
 
     // 左右へ足し込む
     void render (float* L, float* R, int n)
@@ -344,6 +355,9 @@ public:
             --chunkLeft;
 
             // 共鳴バス: F_p = a_p β - b_p α。眠っているパッドは動かない物として扱う
+            openTarget *= openRelease;
+            open += openAttack * (openTarget - open);
+            const float g = 1.0f - react + react * reactPeak / (0.5f + coupling) * open;
             float alpha = 0, beta = 0;
             if (coupled)
             {
@@ -359,6 +373,8 @@ public:
                     ab += ka[p] * kb[p] * pd.mob;
                     bb += kb[p] * kb[p] * pd.mob;
                 }
+                A *= g; B *= g;
+                aa *= g * g; ab *= g * g; bb *= g * g;
                 // α = A + β aa - α ab、β = B + β ab - α bb。行列式は 1 + (aa bb - ab²) ≥ 1 なので必ず解ける
                 const float det = 1.0f - ab * ab + aa * bb;
                 alpha = (A * (1.0f - ab) + B * aa) / det;
@@ -368,7 +384,7 @@ public:
             for (size_t p = 0; p < pads.size(); ++p)
             {
                 auto& pd = pads[p];
-                const float Fc = ka[p] * beta - kb[p] * alpha;
+                const float Fc = g * (ka[p] * beta - kb[p] * alpha);
                 if (! pd.awake)
                 {
                     if (std::abs (Fc) > 1e-3f) pd.awake = true;  // 次のサンプルから動く
@@ -384,12 +400,19 @@ public:
         }
     }
 
+    // 叩いた瞬間の結合の強さは Resonance × reactPeak / (0.5 + Resonance)、閉じるまでの時定数は reactMs。
+    // Resonance に比例させると、50 % を超えたところで飽和して、かえって効きが弱くなった
+    float reactPeak = 3;
+    double reactMs = 60;
     double testRateScale = 1;  // 試験用: 結合を上限より強くする
 
 private:
     void beginChunk()
     {
         bool changed = stale;
+        react += (1.0f - std::exp (-(float) kChunk / (0.015f * (float) fs))) * (reactTarget - react);
+        openRelease = (float) std::exp (-1000.0 / (reactMs * fs));
+        openAttack = 1.0f - (float) std::exp (-1000.0 / (1.5 * fs));
         if (coupling != couplingTarget)
         {
             coupling += (1.0f - std::exp (-(float) kChunk / (0.015f * (float) fs))) * (couplingTarget - coupling);
@@ -419,12 +442,13 @@ private:
         }
     }
 
-    static constexpr double kMaxRate = 60;  // Coupling 100% で、重さ 1 のパッドどうしがやり取りする速さ (1/秒)
+    static constexpr double kMaxRate = 25;  // Coupling 100% で、重さ 1 のパッドどうしがやり取りする速さ (1/秒)
     static constexpr float kOut = 0.02f;
     std::vector<Pad> pads;
     std::vector<float> ka, kb;
     bool coupled = false;
     float coupling = 0, couplingTarget = 0;
+    float react = 0, reactTarget = 0, open = 0, openTarget = 0, openRelease = 0, openAttack = 0;
     double fs = 48000;
     int chunkLeft = 0;
     bool stale = true;
@@ -435,9 +459,10 @@ constexpr int kProtoPads = 3;
 struct PadPreset { const char* name; int note; PadParams p; };
 inline const std::array<PadPreset, kProtoPads>& protoKit()
 {
+    // キックは軽くしておく。重いと、ほかのパッドへの共鳴が弱くなる。音量と低音は、重さではほとんど変わらない
     static const std::array<PadPreset, kProtoPads> kit { {
-        { "Kick",  36, { .tune = 52, .material = 0, .decay = 0.9f, .tone = 0.15f, .hardness = 0.35f, .position = 0.08f, .mass = 2.0f, .bend = 9, .wires = 0, .level = 1.9f, .pan = 0, .send = 1 } },
-        { "Snare", 38, { .tune = 186, .material = 0, .decay = 0.45f, .tone = 0.45f, .hardness = 0.72f, .position = 0.28f, .mass = 0.5f, .bend = 1.5f, .wires = 0.6f, .level = 1, .pan = -0.15f, .send = 1 } },
+        { "Kick",  36, { .tune = 52, .material = 0, .decay = 0.9f, .tone = 0.15f, .hardness = 0.35f, .position = 0.08f, .mass = 0.15f, .bend = 9, .wires = 0, .level = 1.9f, .pan = 0, .send = 1 } },
+        { "Snare", 38, { .tune = 194, .material = 0, .decay = 0.45f, .tone = 0.45f, .hardness = 0.72f, .position = 0.28f, .mass = 0.5f, .bend = 1.5f, .wires = 0.6f, .level = 1, .pan = -0.15f, .send = 1 } },
         { "Metal", 42, { .tune = 233, .material = 1, .decay = 3.2f, .tone = 0.78f, .hardness = 0.8f, .position = 0.55f, .mass = 0.4f, .bend = 0, .wires = 0, .level = 1.4f, .pan = 0.3f, .send = 1 } },
     } };
     return kit;
