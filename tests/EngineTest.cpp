@@ -120,6 +120,7 @@ int main (int argc, char** argv)
                         pp.tune = 25 * std::pow (160.0f, u (g)); pp.material = u (g); pp.decay = 0.05f * std::pow (120.0f, u (g));
                         pp.tone = u (g); pp.hardness = u (g); pp.position = u (g); pp.mass = 0.1f * std::pow (100.0f, u (g));
                         pp.bend = 24 * u (g); pp.wires = u (g); pp.send = u (g) < 0.2f ? 0.0f : u (g);
+                        if (u (g) < 0.4f) { pp.density = u (g); pp.shimmer = u (g); }
                         return pp; };
                     for (int p = 0; p < n; ++p) e.setPad (p, rnd());
                     e.setCoupling (1);
@@ -178,6 +179,7 @@ int main (int argc, char** argv)
         } });
 
     for (int p = 0; p < kKitPads; ++p)
+        if (factoryKit()[(size_t) p].p.density == 0)  // シンバル類は、決まった音程がない
         checks.push_back ({ std::string ("pitch ") + factoryKit()[(size_t) p].name, [p] (std::string& d)
         {
             // このパッドの音だけを聴く。響き線と Bend は、音程を測る邪魔になるので切る
@@ -198,6 +200,43 @@ int main (int argc, char** argv)
             d = text ("cents at Resonance 0/50/100%%: %+.0f %+.0f %+.0f", shift[0], shift[1], shift[2]);
             return std::abs (shift[0]) < 5 && std::abs (shift[1]) < 10 && std::abs (shift[2]) < 50;
         } });
+
+    // Shimmer はエネルギーを移すだけで、作らないこと: 余韻をごく長くして強く叩き、増えないことを見る
+    checks.push_back ({ "shimmer makes no energy", [] (std::string& d)
+    {
+        double worst = 0;
+        for (double fs : { 44100.0, 96000.0 })
+            for (float sh : { 0.3f, 1.0f })
+            {
+                Engine e (1); PadParams p; p.material = 1; p.density = 1; p.shimmer = sh; p.decay = 1e6f; p.tone = 1; p.tune = 60; p.mass = 0.1f; p.hardness = 1;
+                e.setPad (0, p); e.prepare (fs); e.strike (0, 1);
+                std::vector<float> L (4096), R (4096);
+                e.render (L.data(), R.data(), 4096);
+                double lo = 1e30, hi = 0;
+                for (int b = 0; b < 40; ++b) { e.render (L.data(), R.data(), 4096); const double en = e.pad (0).energy(); lo = std::min (lo, en); hi = std::max (hi, en); }
+                worst = std::max (worst, 10 * std::log10 (hi / lo));
+            }
+        d = text ("energy stays within %.2f dB over 1.7-3.7 s", worst);
+        return worst < 0.1;
+    } });
+
+    // 柔らかいもので叩いたシンバルの、高い響きが遅れて湧くこと。弱く叩いたときは湧き方が小さいこと
+    checks.push_back ({ "cymbal blooms after a soft mallet", [] (std::string& d)
+    {
+        // 6 kHz より上の音量が、叩いた直後からどれだけ増えるか (rise) と、80〜200 ms の音全体に占める割合 (share)
+        auto measure = [] (float vel, double fs, double& rise, double& share) {
+            Engine e (1); auto p = factoryKit()[kit::Crash].p; p.hardness = 0.5f; e.setPad (0, p); e.prepare (fs);
+            auto x = play (e, { { 0, 0, vel } }, 0.4, fs);
+            const auto at = [fs] (double t) { return (size_t) (t * fs); };
+            const double all = rms (x, at (0.08), at (0.2));
+            for (int k = 0; k < 2; ++k) { const float c = (float) std::exp (-2 * kPi * 6000 / fs); float s1 = 0, p1 = 0; for (auto& v : x) { s1 = c * (s1 + v - p1); p1 = v; v = s1; } }
+            const double late = rms (x, at (0.08), at (0.2));
+            rise = db (late / rms (x, 0, at (0.015))); share = db (late / all); };
+        double hard, soft, hard96, sh, ss, s96;
+        measure (1, 48000, hard, sh); measure (0.4f, 48000, soft, ss); measure (1, 96000, hard96, s96);
+        d = text ("6 kHz up: rises %+.1f dB (96 kHz %+.1f); share hard %.1f, soft %.1f dB", hard, hard96, sh, ss);
+        return hard > 6 && std::abs (hard - hard96) < 4 && sh > ss + 3;
+    } });
 
     // ハイハットを刻んでも結合が開きっぱなしにならないこと
     checks.push_back ({ "hats leave the coupling closed", [] (std::string& d)
@@ -286,6 +325,21 @@ int main (int argc, char** argv)
         std::vector<Hit> each;
         for (int p = 0; p < kKitPads; ++p) each.push_back ({ p * 0.8, p, 0.9f });
         write ("kit_each_pad", 0, 0, each, 16);
+
+        // ハイハットとシンバル: 刻み、開閉、ペダル、ライド、クラッシュの弱・中・強、柔らかい打撃を重ねた盛り上がり
+        std::vector<Hit> cy;
+        for (int i = 0; i < 16; ++i) cy.push_back ({ i * 0.136, i % 8 == 6 ? kit::OpenHat : kit::ClosedHat, i % 4 == 0 ? 0.95f : i % 2 ? 0.5f : 0.75f });
+        for (int i = 0; i < 4; ++i) cy.push_back ({ 2.6 + i * 0.4, i % 2 ? kit::PedalHat : kit::OpenHat, 0.8f });
+        for (int i = 0; i < 12; ++i) if (i % 3 != 1) cy.push_back ({ 4.6 + i * 0.182, kit::Ride, i % 3 ? 0.6f : 0.85f });
+        for (int i = 0; i < 3; ++i) cy.push_back ({ 8.5 + i * 2.2, kit::Crash, 0.4f + 0.3f * (float) i });
+        write ("cymbals", 0, 0, cy, 16.5);
+        {
+            Engine e (kKitPads); loadKit (e, kKitPads); auto p = factoryKit()[kit::Crash].p; p.hardness = 0.45f; e.setPad (kit::Crash, p); e.prepare (48000);
+            std::vector<Hit> roll; for (int i = 0; i < 40; ++i) roll.push_back ({ i * 0.07, kit::Crash, 0.25f + 0.6f * (float) i / 40 });
+            std::vector<float> R; auto L = play (e, roll, 7, 48000, &R);
+            std::printf ("%-28s peak %.1f dB\n", "cymbal_swell", db (std::max (peak (L, 0, L.size()), peak (R, 0, R.size()))));
+            writeWav (dir + "/cymbal_swell.wav", L, R, 48000);
+        }
 
         // 4 小節 (110 BPM): 前半は刻み、後半はタムと金属
         std::vector<Hit> groove;

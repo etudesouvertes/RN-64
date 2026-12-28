@@ -14,6 +14,8 @@ const std::array<PadParamDef, kPadKnobs>& padParamDefs()
         { "position", "Position", &PadParams::position, 0.0f,  1.0f,    0.5f,   "%" },
         { "bend",     "Bend",     &PadParams::bend,     0.0f,  24.0f,   8.0f,   "st" },
         { "wires",    "Wires",    &PadParams::wires,    0.0f,  1.0f,    0.5f,   "%" },
+        { "density",  "Density",  &PadParams::density,  0.0f,  1.0f,    0.5f,   "%" },
+        { "shimmer",  "Shimmer",  &PadParams::shimmer,  0.0f,  1.0f,    0.4f,   "%" },
         { "send",     "Send",     &PadParams::send,     0.0f,  1.0f,    0.5f,   "%" },
         { "mass",     "Mass",     &PadParams::mass,     0.1f,  10.0f,   1.0f,   "x" },
         { "react",    "React",    &PadParams::react,    0.0f,  1.0f,    0.5f,   "%" },
