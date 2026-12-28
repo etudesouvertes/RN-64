@@ -97,8 +97,9 @@ int main (int argc, char** argv)
         checks.push_back ({ std::string ("level ") + factoryKit()[(size_t) p].name, [p] (std::string& d)
         {
             Engine e (kKitPads); loadKit (e, kKitPads); e.prepare (48000);
-            auto x = play (e, { { 0, p, 1.0f } }, 6, 48000);
-            const double pk = peak (x, 0, x.size()), end = rms (x, x.size() - 4800, x.size());
+            std::vector<float> R;
+            auto x = play (e, { { 0, p, 1.0f } }, 6, 48000, &R);
+            const double pk = std::max (peak (x, 0, x.size()), peak (R, 0, R.size())), end = rms (x, x.size() - 4800, x.size());
             d = text ("peak %.1f dB, end %.0f dB", db (pk), db (end));
             return pk > 0.1 && pk < 0.6 && end < 0.01;
         } });
@@ -113,7 +114,7 @@ int main (int argc, char** argv)
                 double worst = -999, loudest = -999;
                 for (int trial = 0; trial < 12; ++trial)
                 {
-                    const int n = 2 + (int) (u (g) * 14);
+                    const int n = trial % 4 == 3 ? 40 : 2 + (int) (u (g) * 14);  // 一部は 3 面にまたがる数で
                     Engine e (n);
                     auto rnd = [&] {
                         PadParams pp;
@@ -125,6 +126,7 @@ int main (int argc, char** argv)
                     for (int p = 0; p < n; ++p) e.setPad (p, rnd());
                     e.setCoupling (1);
                     e.setReact (trial % 3 == 0 ? 0.0f : u (g));
+                    e.setLink (u (g));
                     if (trial % 2) e.testRateScale = 80;  // 半分は、つまみの上限の 80 倍の結合で
                     e.prepare (fs);
                     std::vector<float> L (256), R (256);
@@ -142,7 +144,7 @@ int main (int argc, char** argv)
                     double e1 = 0, e2 = 0;
                     for (int b = 0; b < half; ++b) { e.render (L.data(), R.data(), 256); if (b > half / 4 && b < half / 2) e1 = std::max (e1, energy()); if (b > half * 3 / 4) e2 = std::max (e2, energy()); }
                     if (! std::isfinite (e2)) { d = "NaN"; return false; }
-                    if (e1 > 0) worst = std::max (worst, 10 * std::log10 ((e2 + 1e-30) / e1));
+                    if (e1 > 1e-15) worst = std::max (worst, 10 * std::log10 ((e2 + 1e-30) / e1));  // 全部が眠ったあとの、0 に近い値どうしは比べない
                 }
                 d = text ("loudest %.0f dB, after 0.5 s at worst %+.2f dB", loudest, worst);
                 return worst < 0.05 && loudest < 45;
@@ -158,7 +160,7 @@ int main (int argc, char** argv)
         return a == 0;
     } });
 
-    for (int src : { (int) kit::Kick, (int) kit::Snare, (int) kit::LowTom, (int) kit::HighTom, (int) kit::Metal })
+    for (int src : { (int) kit::Kick, (int) kit::Snare, (int) kit::LowTom, (int) kit::HighTom, (int) kit::Metal, 16, 40, 48 })
         checks.push_back ({ std::string ("resonance from ") + factoryKit()[(size_t) src].name, [src] (std::string& d)
         {
             // ほかのパッドだけの音を、叩いたパッドの音量を 0 にして測る
@@ -175,7 +177,7 @@ int main (int argc, char** argv)
                 else { s += text ("%.0f%%: %.1f dB  ", c * 100, db (r / own)); ok = ok && r > last; last = r; }
             }
             d = "others vs own " + s;
-            return ok && last > own * 0.18;  // 100 % で -15 dB より大きく
+            return ok && last > own * (src < kBank ? 0.18 : 0.05);  // 100 % で、面 A は -15 dB、音程や質感の違うほかの面は -26 dB より大きく
         } });
 
     for (int p = 0; p < kKitPads; ++p)
@@ -238,6 +240,28 @@ int main (int argc, char** argv)
         return hard > 6 && std::abs (hard - hard96) < 4 && sh > ss + 3;
     } });
 
+    // 面どうしの響き合い: 0 なら独立。上げるほど増え、面の中の共鳴を大きく超えない
+    checks.push_back ({ "bank link", [] (std::string& d)
+    {
+        std::string s; double last = -1, first = 0, inside = 0; bool ok = true;
+        for (float link : { 0.0f, 0.3f, 0.6f, 1.0f })
+        {
+            Engine e (kKitPads); loadKit (e, kKitPads); e.setCoupling (0.5f); e.setLink (link); e.prepare (48000);
+            // 面 A のうち、叩くキック以外と、ほかの 3 面を別々に聴く
+            auto level = [&] (bool same) {
+                for (int p = 0; p < kKitPads; ++p) { auto pp = factoryKit()[(size_t) p].p; if (p == 0 || (p < kBank) != same) pp.level = 0; e.setPad (p, pp); }
+                e.reset(); e.prepare (48000);
+                auto x = play (e, { { 0, 0, 1.0f } }, 0.5, 48000);
+                return rms (x, 0, x.size()); };
+            const double other = level (false);
+            if (link == 0) { first = other; inside = level (true); }
+            ok = ok && other > last; last = other;
+            s += text ("%.0f%%: %.1f dB  ", link * 100, db (other / inside));
+        }
+        d = "other banks vs own bank " + s;
+        return ok && first == 0 && last > 0.2 * inside && last < 2 * inside;
+    } });
+
     // ハイハットを刻んでも結合が開きっぱなしにならないこと
     checks.push_back ({ "hats leave the coupling closed", [] (std::string& d)
     {
@@ -252,7 +276,7 @@ int main (int argc, char** argv)
             play (e, h, 1.3, 48000);
             e2[k] = e.pad (kit::Snare).energy() + e.pad (kit::LowTom).energy() + e.pad (kit::MidTom).energy();
         }
-        d = text ("drums moved by the metal under hats: %.0f dB lower than if hats opened it", 10 * std::log10 (e2[1] / e2[0]));
+        d = text ("drums moved by the metal under hats: %.0f dB lower than if hats opened it", 10 * std::log10 (e2[1] / std::max (e2[0], 1e-15)));
         return e2[1] > 10 * e2[0];
     } });
 
@@ -299,7 +323,7 @@ int main (int argc, char** argv)
     // 速度は、ほかの検査が終わってから 1 スレッドで測る
     for (int n : { 16, 64 })
     {
-        Engine e (n); loadKit (e, n); e.setCoupling (0.5f); e.prepare (48000);
+        Engine e (n); loadKit (e, n); e.setCoupling (0.5f); e.setReact (0.5f); e.setLink (0.3f); e.prepare (48000);
         std::vector<float> L (256), R (256);
         for (int p = 0; p < n; ++p) e.strike (p, 1);
         const auto t0 = std::chrono::steady_clock::now();
@@ -312,19 +336,23 @@ int main (int argc, char** argv)
     if (argc > 1)
     {
         const std::string dir = argv[1];
-        auto write = [&] (const std::string& name, int resonance, int react, const std::vector<Hit>& h, double secs)
+        std::vector<std::thread> jobs;  // 1 曲ずつ別のスレッドで書き出す
+        auto write = [&] (const std::string& name, int resonance, int react, const std::vector<Hit>& h, double secs, int link = 0)
         {
-            Engine e (kKitPads); loadKit (e, kKitPads);
-            e.setCoupling ((float) resonance / 100); e.setReact ((float) react / 100); e.prepare (48000);
-            std::vector<float> R;
-            auto L = play (e, h, secs, 48000, &R);
-            std::printf ("%-28s peak %.1f dB\n", name.c_str(), db (std::max (peak (L, 0, L.size()), peak (R, 0, R.size()))));
-            writeWav (dir + "/" + name + ".wav", L, R, 48000);
+            jobs.emplace_back ([dir, name, resonance, react, h, secs, link]
+            {
+                Engine e (kKitPads); loadKit (e, kKitPads);
+                e.setCoupling ((float) resonance / 100); e.setReact ((float) react / 100); e.setLink ((float) link / 100); e.prepare (48000);
+                std::vector<float> R;
+                auto L = play (e, h, secs, 48000, &R);
+                std::printf ("%-28s peak %.1f dB\n", name.c_str(), db (std::max (peak (L, 0, L.size()), peak (R, 0, R.size()))));
+                writeWav (dir + "/" + name + ".wav", L, R, 48000);
+            });
         };
         // 1 音ずつ
         std::vector<Hit> each;
-        for (int p = 0; p < kKitPads; ++p) each.push_back ({ p * 0.8, p, 0.9f });
-        write ("kit_each_pad", 0, 0, each, 16);
+        for (int p = 0; p < kKitPads; ++p) each.push_back ({ p * 0.5, p, 0.9f });
+        write ("kit_each_pad", 0, 0, each, 35);
 
         // ハイハットとシンバル: 刻み、開閉、ペダル、ライド、クラッシュの弱・中・強、柔らかい打撃を重ねた盛り上がり
         std::vector<Hit> cy;
@@ -368,6 +396,34 @@ int main (int argc, char** argv)
         write ("groove_res050_react000", 50, 0, groove, secs);
         write ("groove_res050_react050", 50, 50, groove, secs);
         write ("groove_res050_react100", 50, 100, groove, secs);
+        write ("groove_link000", 50, 50, groove, secs, 0);
+        write ("groove_link030", 50, 50, groove, secs, 30);
+        write ("groove_link100", 50, 50, groove, secs, 100);
+
+        // 4 面を使うリズム: コンガとログ、カウベル、五音音階の棒
+        std::vector<Hit> all;
+        std::swap (groove, all);
+        for (int bar = 0; bar < 4; ++bar)
+        {
+            line (bar, kit::Kick, "9.....7...8.....");
+            line (bar, kit::Snare, "....8.......8..3");
+            line (bar, kit::ClosedHat, "6.3.6.3.6.3.6.3.");
+            line (bar, 16, "..6...6....5..6.");
+            line (bar, 17, "...5...6.6......");
+            line (bar, 27, ".5......5....5..");
+            line (bar, 32, bar % 2 ? "7..5..7...5....." : "7..5..7.........");
+            const int root[] { 48, 51, 49, 50 };
+            line (bar, root[bar], "8.......6.......");
+            line (bar, root[bar] + 5, "...6......6.....");
+            line (bar, root[bar] + 8, "......5......6..");
+            if (bar == 0) line (bar, 40, "5...............");
+            if (bar == 3) line (bar, 37, "............6...");
+        }
+        std::stable_sort (groove.begin(), groove.end(), [] (const Hit& a, const Hit& b) { return a.t < b.t; });
+        write ("four_banks_link000", 50, 50, groove, secs, 0);
+        write ("four_banks_link030", 50, 50, groove, secs, 30);
+        write ("four_banks_link100", 50, 50, groove, secs, 100);
+        for (auto& j : jobs) j.join();
     }
     std::printf ("%s\n", ok ? "all ok" : "FAILED");
     return ok ? 0 : 1;

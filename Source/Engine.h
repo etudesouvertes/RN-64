@@ -26,7 +26,9 @@ namespace rn64 {
 constexpr int kMaxPads = 64;
 constexpr int kMinModes = 64;   // Density 0 % のときのモードの数
 constexpr int kModes = 512;     // Density 100 % のとき。8 の倍数
-constexpr int kBuses = 2;       // 共鳴バスの数。1 本では、ほとんど響き合わないパッドの組ができる（docs/development.md）
+constexpr int kBank = 16;       // 1 面のパッドの数
+constexpr int kBanks = kMaxPads / kBank;
+constexpr int kBuses = 2;       // 面ごとの共鳴バスの数 (面どうしをつなぐバスも同じ数)。1 本では、ほとんど響き合わない組ができる（docs/development.md）
 constexpr int kChunk = 32;      // この長さごとに、つまみの値を音源の係数へ移す
 constexpr double kPi = 3.14159265358979323846;
 
@@ -139,7 +141,7 @@ class Pad
 public:
     // 結合の計算に使う (Engine が読む)
     float u = 0;       // 結合点の速度の、サンプルの前と後の平均 (結合の力を入れる前)
-    float mob = 0;     // 結合点に力 1 を加えたときの、その平均の増え方
+    double mob = 0;    // 結合点に力 1 を加えたときの、その平均の増え方
     bool awake = false;
 
     void prepare (double sampleRate)
@@ -227,7 +229,7 @@ public:
             // 薄い板は、低い揺れを音として出しにくい。Density を上げるほど、低い方の出方を弱くする
             const double radiate = 1.0 - now.density * kThin / (kThin + f);
             php[i] = (float) (mix (t.pickDrum[i], t.pickPlate[i]) * now.mass * radiate);
-            mob += 0.5f * phcRaw[i] * phc[i] * dt;
+            mob += 0.5 * (double) phcRaw[i] * phc[i] * dt;
         }
         if (now.shimmer > 0) updateMixer();
         const double a = (now.pan + 1) * 0.25 * kPi;
@@ -301,7 +303,7 @@ public:
         if (pulsePos < pulseLen) return;
         float e = 0;
         for (int i = 0; i < modes; ++i) e = std::max (e, std::abs (v[i]) + std::abs (q[i]) * std::sqrt (omega2[i]));
-        if (e * now.mass < 2e-6f && wireEnv < 1e-6f) reset();
+        if (e * now.mass < 1e-5f && wireEnv < 1e-6f) reset();
     }
 
     // 運動と弾性のエネルギー (試験用)。半陰的オイラーで厳密に保たれる形で測る
@@ -417,7 +419,7 @@ private:
 class Engine
 {
 public:
-    explicit Engine (int numPads) : pads ((size_t) std::clamp (numPads, 1, kMaxPads)), con (pads.size())
+    explicit Engine (int numPads) : pads ((size_t) std::clamp (numPads, 1, kMaxPads)), con (pads.size()), conLink (pads.size())
     {
         for (size_t p = 0; p < pads.size(); ++p) pads[p].setSeed (12345u + 7919u * (std::uint32_t) p);
         ModeTables::get();
@@ -431,6 +433,7 @@ public:
         fs = sampleRate;
         for (auto& p : pads) { p.prepare (fs); p.snapToTarget(); }
         coupling = couplingTarget;
+        link = linkTarget;
         react = reactTarget;
         openTarget = open = 0;
         chunkLeft = 0;
@@ -440,6 +443,8 @@ public:
 
     void setPad (int p, const PadParams& pp) { pads[(size_t) p].setTarget (pp); }
     void setCoupling (float c) { couplingTarget = std::clamp (c, 0.0f, 1.0f); }
+    // 面どうしの響き合い。0 = 面ごとに独立、1 = ほかの 3 面から受ける共鳴の合計が、同じ面の中とおよそ同じ
+    void setLink (float l) { linkTarget = std::clamp (l, 0.0f, 1.0f); }
     // 0 = 結合はいつも同じ強さ、1 = ふだんは閉じていて、叩いた瞬間だけ開く
     void setReact (float r) { reactTarget = std::clamp (r, 0.0f, 1.0f); }
     void strike (int p, float velocity)
@@ -463,37 +468,56 @@ public:
             // 共鳴バス。眠っているパッドは動かない物として扱う
             openTarget *= openRelease;
             open += openAttack * (openTarget - open);
-            const float g = 1.0f - react + react * reactPeak / (0.5f + coupling) * open;
-            Vec force {};
+            // 倍率は 4 サンプルごとに変える (変えるたびに連立方程式を解き直すので)
+            if ((chunkLeft & 3) == 3) gNow = 1.0f - react + react * reactPeak / (0.5f + coupling) * open;
+            std::array<Vec, kBanks> force {};
+            Vec linkForce {};
             if (coupled)
             {
-                Vec sum {};
+                std::array<Vec, kBanks> sum {};
+                Vec linkSum {};
                 for (size_t p = 0; p < pads.size(); ++p)
                 {
                     auto& pd = pads[p];
                     if (! pd.awake) continue;
                     pd.advance();
-                    for (int d = 0; d < kD; ++d) sum[d] += con[p][d] * pd.u;
+                    auto& bank = sum[p / kBank];
+                    for (int d = 0; d < kD; ++d) { bank[d] += con[p][d] * pd.u; linkSum[d] += conLink[p][d] * pd.u; }
                 }
-                if (busStale || g != solvedFor) solveBus (g);
-                Vec s {};  // 結合の力を入れたあとの α・β
-                for (int i2 = 0; i2 < kD; ++i2)
-                    for (int d = 0; d < kD; ++d) s[i2] += inverse[i2][d] * sum[d];
-                for (int b = 0; b < kD; b += 2) { force[b] = g * g * s[b + 1]; force[b + 1] = -g * g * s[b]; }
+                if (busStale || gNow != solvedFor) solveBus (gNow);
+                // 結合の力を入れたあとの α・β を求め、力に直す
+                const double g2 = (double) gNow * gNow;
+                auto toForce = [g2] (const Vec& a) { Vec f; for (int b = 0; b < kD; b += 2) { f[b] = g2 * a[b + 1]; f[b + 1] = -g2 * a[b]; } return f; };
+                Vec sl {};
+                if (link > 0)
+                {
+                    Vec rest = linkSum;
+                    for (int k = 0; k < kBanks; ++k) if (bankAwake[k]) addMul (rest, toLink[k], sum[k], -1);
+                    addMul (sl, linkInverse, rest, 1);
+                    linkForce = toForce (sl);
+                }
+                for (int k = 0; k < kBanks; ++k)
+                {
+                    if (! bankAwake[k]) continue;
+                    Vec sb {};
+                    addMul (sb, inverse[k], sum[k], 1);
+                    if (link > 0) addMul (sb, fromLink[k], sl, -1);
+                    force[k] = toForce (sb);
+                }
             }
             float l = 0, r = 0;
             for (size_t p = 0; p < pads.size(); ++p)
             {
                 auto& pd = pads[p];
-                float Fc = 0;
-                if (coupled) for (int d = 0; d < kD; ++d) Fc += con[p][d] * force[d];
+                double Fc = 0;
+                if (coupled) for (int d = 0; d < kD; ++d) Fc += con[p][d] * force[p / kBank][d] + conLink[p][d] * linkForce[d];
                 if (! pd.awake)
                 {
-                    if (std::abs (Fc) > 1e-3f) { pd.awake = true; busStale = true; }  // 次のサンプルから動く
+                    if (std::abs (Fc) > 1e-3) { pd.awake = true; busStale = true; }  // 次のサンプルから動く
                     continue;
                 }
                 if (! coupled) pd.advance();
-                const float y = pd.finish (Fc);
+                const float y = pd.finish ((float) Fc);
                 l += y * pd.gainL;
                 r += y * pd.gainR;
             }
@@ -510,40 +534,36 @@ public:
 
 private:
     static constexpr int kD = 2 * kBuses;
-    using Vec = std::array<float, kD>;
+    using Vec = std::array<double, kD>;
 
-    // s = sum + g² M J s を解くための逆行列 (I - g² M J)^-1。M = Σ 動きやすさ × c cᵀ、J は α・β を入れ替えて符号を付ける行列。
-    // M は半正定値、J は反対称なので、M J の固有値は純虚数で、必ず解ける。g² は、力の側と集める側の g をまとめたもの
-    void solveBus (float g)
+    using Mat = std::array<Vec, kD>;
+
+    static void addMul (Vec& y, const Mat& m, const Vec& x, double sign)
     {
-        if (busStale)
-        {
-            for (auto& row : mobility) row.fill (0);
-            for (size_t p = 0; p < pads.size(); ++p)
-                if (pads[p].awake)
-                    for (int a = 0; a < kD; ++a)
-                        for (int b = 0; b < kD; ++b) mobility[a][b] += pads[p].mob * con[p][a] * con[p][b];
-            busStale = false;
-        }
-        solvedFor = g;
-        double m[kD][2 * kD] {};
         for (int a = 0; a < kD; ++a)
         {
-            for (int b = 0; b < kD; b += 2)
-            {
-                m[a][b + 1] = -(double) (g * g) * mobility[a][b];
-                m[a][b] = (double) (g * g) * mobility[a][b + 1];
-            }
-            m[a][a] += 1;
-            m[a][kD + a] = 1;
+            double t = 0;
+            for (int b = 0; b < kD; ++b) t += m[a][b] * x[b];
+            y[a] += sign * t;
         }
+    }
+    static Mat mul (const Mat& x, const Mat& y)
+    {
+        Mat z {};
+        for (int a = 0; a < kD; ++a) for (int k = 0; k < kD; ++k) for (int b = 0; b < kD; ++b) z[a][b] += x[a][k] * y[k][b];
+        return z;
+    }
+    static Mat invert (const Mat& x)
+    {
+        double m[kD][2 * kD] {};
+        for (int a = 0; a < kD; ++a) { for (int b = 0; b < kD; ++b) m[a][b] = x[a][b]; m[a][kD + a] = 1; }
         for (int c = 0; c < kD; ++c)
         {
             int best = c;
             for (int r = c + 1; r < kD; ++r) if (std::abs (m[r][c]) > std::abs (m[best][c])) best = r;
             if (best != c) std::swap (m[c], m[best]);
             const double inv = 1 / m[c][c];
-            for (double& x : m[c]) x *= inv;
+            for (double& v : m[c]) v *= inv;
             for (int r = 0; r < kD; ++r)
                 if (r != c)
                 {
@@ -551,8 +571,61 @@ private:
                     for (int k = c; k < 2 * kD; ++k) m[r][k] -= f * m[c][k];
                 }
         }
-        for (int a = 0; a < kD; ++a)
-            for (int b = 0; b < kD; ++b) inverse[a][b] = (float) m[a][kD + b];
+        Mat z;
+        for (int a = 0; a < kD; ++a) for (int b = 0; b < kD; ++b) z[a][b] = m[a][kD + b];
+        return z;
+    }
+
+    // s = sum + g² M J s を解く準備。M = Σ 動きやすさ × c cᵀ、J は α・β を入れ替えて符号を付ける行列。
+    // M は半正定値、J は反対称なので、M J の固有値は純虚数で、必ず解ける。g² は、力の側と集める側の g をまとめたもの。
+    // 面ごとのバスは、面どうしのバスを通してだけつながる。そこで面を 1 つずつ消去し、最後に面どうしのバスだけの 4×4 を解く
+    void solveBus (float g)
+    {
+        if (busStale)
+        {
+            mBank = {}; mCross = {}; mLink = {}; bankAwake = {};
+            for (size_t p = 0; p < pads.size(); ++p)
+            {
+                if (! pads[p].awake) continue;
+                const size_t k = p / kBank;
+                bankAwake[k] = true;
+                for (int a = 0; a < kD; ++a)
+                    for (int b = 0; b < kD; ++b)
+                    {
+                        mBank[k][a][b] += pads[p].mob * con[p][a] * con[p][b];
+                        mCross[k][a][b] += pads[p].mob * con[p][a] * conLink[p][b];
+                        mLink[a][b] += pads[p].mob * conLink[p][a] * conLink[p][b];
+                    }
+            }
+            busStale = false;
+        }
+        solvedFor = g;
+        const double g2 = (double) g * g;
+        // -g² M J (transposed なら M の代わりに Mᵀ)
+        auto part = [g2] (const Mat& m, bool transposed, bool plusOne)
+        {
+            Mat z {};
+            auto at = [&] (int a, int b) { return transposed ? m[b][a] : m[a][b]; };
+            for (int a = 0; a < kD; ++a)
+            {
+                for (int b = 0; b < kD; b += 2) { z[a][b + 1] = -g2 * at (a, b); z[a][b] = g2 * at (a, b + 1); }
+                if (plusOne) z[a][a] += 1;
+            }
+            return z;
+        };
+        Mat rest = part (mLink, false, true);
+        for (int k = 0; k < kBanks; ++k)
+        {
+            if (! bankAwake[k]) continue;
+            const Mat inv = invert (part (mBank[k], false, true));
+            inverse[k] = (inv);
+            if (link <= 0) continue;
+            const Mat right = part (mCross[k], false, false), down = mul (part (mCross[k], true, false), inv), t = mul (down, right);
+            for (int a = 0; a < kD; ++a) for (int b = 0; b < kD; ++b) rest[a][b] -= t[a][b];
+            toLink[k] = (down);
+            fromLink[k] = (mul (inv, right));
+        }
+        if (link > 0) linkInverse = (invert (rest));
     }
 
     void beginChunk()
@@ -565,6 +638,12 @@ private:
         {
             coupling += (1.0f - std::exp (-(float) kChunk / (0.015f * (float) fs))) * (couplingTarget - coupling);
             if (std::abs (couplingTarget - coupling) < 1e-4f) coupling = couplingTarget;
+            changed = true;
+        }
+        if (link != linkTarget)
+        {
+            link += (1.0f - std::exp (-(float) kChunk / (0.015f * (float) fs))) * (linkTarget - link);
+            if (std::abs (linkTarget - link) < 1e-4f) link = linkTarget;
             changed = true;
         }
         for (auto& p : pads)
@@ -580,19 +659,22 @@ private:
     }
 
     // パッド p のバス b での向きを θ = π w_b p とする。2 つのパッドの結びつきは r_i r_j Σ_b sin(π w_b (j - i))。
-    // w は、16 パッドでどの組も平均の 0.50 倍以上で結びつく値 (数値で探した)。1 本 (黄金角) では、最も弱い組が 0.15 倍だった
+    // 面の中の w は、16 パッドでどの組も平均の 0.50 倍以上で結びつく値 (数値で探した)。1 本 (黄金角) では、最も弱い組が 0.15 倍だった。
+    // 面どうしの w は 64 パッドで探した値 (0.13 倍以上)。強さは、48 パッド分の合計が、面の中の 15 パッド分とそろうように決める
     void updateBus()
     {
-        static constexpr double w[] { 0.99215, 0.13360 };
-        static_assert (std::size (w) == kBuses);
+        static constexpr double w[] { 0.99215, 0.13360 }, wLink[] { 0.99849, 0.09525 };
+        static_assert (std::size (w) == kBuses && std::size (wLink) == kBuses);
         coupled = coupling > 0;
-        const double r = coupling * std::sqrt (kMaxRate * testRateScale);
+        const double r = coupling * std::sqrt (kMaxRate * testRateScale), rl = r * std::sqrt (link * 15.0 / 48.0);  // 2 つのパッドの結びつきは rl² なので、link に比例する
         for (size_t p = 0; p < pads.size(); ++p)
             for (int b = 0; b < kBuses; ++b)
             {
-                const double g = r * pads[p].params().send, theta = kPi * w[b] * (double) p;
-                con[p][2 * b] = (float) (g * std::cos (theta));
-                con[p][2 * b + 1] = (float) (g * std::sin (theta));
+                const double send = pads[p].params().send, theta = kPi * w[b] * (double) (p % kBank), thetaL = kPi * wLink[b] * (double) p;
+                con[p][2 * b] = (r * send * std::cos (theta));
+                con[p][2 * b + 1] = (r * send * std::sin (theta));
+                conLink[p][2 * b] = (rl * send * std::cos (thetaL));
+                conLink[p][2 * b + 1] = (rl * send * std::sin (thetaL));
             }
         busStale = true;
     }
@@ -600,21 +682,25 @@ private:
     static constexpr double kMaxRate = 10;  // Coupling 100% で、重さ 1 のパッドどうしがやり取りする速さ (1/秒)
     static constexpr float kOut = 0.02f;
     std::vector<Pad> pads;
-    std::vector<Vec> con;  // 結合の係数 (バスごとに a, b)
-    std::array<Vec, kD> mobility {}, inverse {};
+    std::vector<Vec> con, conLink;  // 結合の係数 (バスごとに a, b)。面の中と、面どうし
+    std::array<Mat, kBanks> mBank {}, mCross {};
+    Mat mLink {};
+    std::array<Mat, kBanks> inverse {}, toLink {}, fromLink {};
+    Mat linkInverse {};
+    std::array<bool, kBanks> bankAwake {};
     bool busStale = true;
     float solvedFor = -1;
     bool coupled = false;
-    float coupling = 0, couplingTarget = 0;
+    float coupling = 0, couplingTarget = 0, link = 0, linkTarget = 0, gNow = 1;
     float react = 0, reactTarget = 0, open = 0, openTarget = 0, openRelease = 0, openAttack = 0;
     double fs = 48000;
     int chunkLeft = 0;
     bool stale = true;
 };
 
-// 同梱のキット。ノートは 36〜51 (4×4 のパッドの並び。GM のドラムにだいたい合わせる)
-constexpr int kKitPads = 16;
-struct PadPreset { const char* name; int note; PadParams p; int chokes = -1; };  // chokes: 叩いたときに止めるパッド
+// 同梱のキット。ノートは 36〜99 で、面 A が 36〜51 (GM のドラムにだいたい合わせる)、B・C・D が 16 ずつ続く
+constexpr int kKitPads = 64;
+struct PadPreset { const char* name; int note; PadParams p; int choke = 0; };  // choke: 同じ番号のパッドは、叩くと互いに止め合う (0 = なし)
 namespace kit { enum { Kick, Rim, Snare, Block, Snare2, FloorTom, ClosedHat, LowTom, PedalHat, MidTom, OpenHat, HighTom, Metal, Crash, Bell, Ride }; }
 
 inline const std::array<PadPreset, kKitPads>& factoryKit()
@@ -628,16 +714,67 @@ inline const std::array<PadPreset, kKitPads>& factoryKit()
         { "Block",      39, { .tune = 840,  .material = 0.35f, .decay = 0.12f, .tone = 0.45f, .hardness = 0.7f,  .position = 0.3f,  .mass = 0.6f,  .bend = 0,    .wires = 0,     .level = 3.6f,     .pan = 0.35f,  .send = 0.7f, .react = 0.4f } },
         { "Snare 2",    40, { .tune = 251,  .material = 0.12f, .decay = 0.3f,  .tone = 0.6f,  .hardness = 0.85f, .position = 0.4f,  .mass = 0.5f,  .bend = 0.8f, .wires = 0.9f,  .level = 1,     .pan = 0.05f,  .send = 1,    .react = 0.8f } },
         { "Floor Tom",  41, { .tune = 73,   .material = 0,     .decay = 1.3f,  .tone = 0.3f,  .hardness = 0.45f, .position = 0.22f, .mass = 0.4f,  .bend = 3,    .wires = 0,     .level = 1.2f,     .pan = 0.4f,   .send = 1,    .react = 0.8f } },
-        { "Closed Hat", 42, { .tune = 130,  .material = 1,     .decay = 0.2f,  .tone = 1,     .hardness = 1,     .position = 0.75f, .mass = 0.4f,  .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.75f, .level = 0.8f,  .pan = 0.25f,  .send = 0.3f, .react = 0 }, kit::OpenHat },
+        { "Closed Hat", 42, { .tune = 130,  .material = 1,     .decay = 0.2f,  .tone = 1,     .hardness = 1,     .position = 0.75f, .mass = 0.4f,  .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.75f, .level = 0.8f,  .pan = 0.25f,  .send = 0.3f, .react = 0 }, 1 },
         { "Low Tom",    43, { .tune = 98,   .material = 0,     .decay = 1.0f,  .tone = 0.33f, .hardness = 0.48f, .position = 0.22f, .mass = 0.4f,  .bend = 3,    .wires = 0,     .level = 1.35f,     .pan = 0.2f,   .send = 1,    .react = 0.8f } },
-        { "Pedal Hat",  44, { .tune = 115,  .material = 1,     .decay = 0.12f, .tone = 1,     .hardness = 0.9f,  .position = 0.6f,  .mass = 0.4f,  .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.9f,  .level = 1.25f, .pan = 0.25f,  .send = 0.3f, .react = 0 }, kit::OpenHat },
+        { "Pedal Hat",  44, { .tune = 115,  .material = 1,     .decay = 0.12f, .tone = 1,     .hardness = 0.9f,  .position = 0.6f,  .mass = 0.4f,  .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.9f,  .level = 1.25f, .pan = 0.25f,  .send = 0.3f, .react = 0 }, 1 },
         { "Mid Tom",    45, { .tune = 131,  .material = 0,     .decay = 0.85f, .tone = 0.36f, .hardness = 0.5f,  .position = 0.22f, .mass = 0.4f,  .bend = 3,    .wires = 0,     .level = 1.7f,     .pan = 0,      .send = 1,    .react = 0.8f } },
-        { "Open Hat",   46, { .tune = 120,  .material = 1,     .decay = 1.3f,  .tone = 0.86f, .hardness = 1,     .position = 0.75f, .mass = 0.4f,  .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.5f,  .level = 0.6f,  .pan = 0.25f,  .send = 0.6f, .react = 0.2f } },
+        { "Open Hat",   46, { .tune = 120,  .material = 1,     .decay = 1.3f,  .tone = 0.86f, .hardness = 1,     .position = 0.75f, .mass = 0.4f,  .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.5f,  .level = 0.6f,  .pan = 0.25f,  .send = 0.6f, .react = 0.2f }, 1 },
         { "High Tom",   47, { .tune = 172,  .material = 0,     .decay = 0.7f,  .tone = 0.4f,  .hardness = 0.52f, .position = 0.22f, .mass = 0.4f,  .bend = 3,    .wires = 0,     .level = 2.2f,     .pan = -0.2f,  .send = 1,    .react = 0.8f } },
         { "Metal",      48, { .tune = 233,  .material = 1,     .decay = 3.2f,  .tone = 0.78f, .hardness = 0.8f,  .position = 0.55f, .mass = 0.4f,  .bend = 0,    .wires = 0,     .level = 1.4f,  .pan = 0.3f,   .send = 1,    .react = 0.6f } },
         { "Crash",      49, { .tune = 52,   .material = 1,     .decay = 5,     .tone = 0.65f, .hardness = 0.9f,  .position = 0.85f, .mass = 0.5f,  .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.32f, .level = 0.8f,  .pan = -0.45f, .send = 0.7f, .react = 0.6f } },
         { "Bell",       50, { .tune = 667,  .material = 1,     .decay = 4,     .tone = 0.7f,  .hardness = 0.75f, .position = 0.1f,  .mass = 0.5f,  .bend = 0,    .wires = 0,     .level = 2.0f,     .pan = -0.3f,  .send = 1,    .react = 0.4f } },
         { "Ride",       51, { .tune = 44,   .material = 1,     .decay = 6,     .tone = 0.68f, .hardness = 1,     .position = 0.45f, .mass = 1,     .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.12f, .level = 0.35f, .pan = 0.45f,  .send = 0.6f, .react = 0.1f } },
+        // 面 B: 皮と木
+        { "Low Conga", 52, { .tune = 165, .material = 0, .decay = 0.5f, .tone = 0.35f, .hardness = 0.5f, .position = 0.3f, .mass = 0.2f, .bend = 1, .wires = 0, .density = 0, .shimmer = 0, .level = 0.91f, .pan = -0.2f, .send = 1, .react = 0.5f } },
+        { "Conga", 53, { .tune = 220, .material = 0, .decay = 0.42f, .tone = 0.38f, .hardness = 0.55f, .position = 0.35f, .mass = 0.2f, .bend = 1, .wires = 0, .density = 0, .shimmer = 0, .level = 1.02f, .pan = -0.1f, .send = 1, .react = 0.5f } },
+        { "Conga Slap", 54, { .tune = 245, .material = 0, .decay = 0.18f, .tone = 0.7f, .hardness = 0.95f, .position = 0.85f, .mass = 0.2f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.82f, .pan = -0.1f, .send = 1, .react = 0.5f } },
+        { "Djembe", 55, { .tune = 82, .material = 0, .decay = 0.6f, .tone = 0.35f, .hardness = 0.5f, .position = 0.12f, .mass = 0.2f, .bend = 3, .wires = 0, .density = 0, .shimmer = 0, .level = 0.52f, .pan = 0.1f, .send = 1, .react = 0.5f } },
+        { "Low Bongo", 56, { .tune = 290, .material = 0, .decay = 0.25f, .tone = 0.45f, .hardness = 0.7f, .position = 0.35f, .mass = 0.2f, .bend = 0.5f, .wires = 0, .density = 0, .shimmer = 0, .level = 1.04f, .pan = 0.25f, .send = 1, .react = 0.5f } },
+        { "High Bongo", 57, { .tune = 390, .material = 0, .decay = 0.2f, .tone = 0.5f, .hardness = 0.75f, .position = 0.4f, .mass = 0.2f, .bend = 0.5f, .wires = 0, .density = 0, .shimmer = 0, .level = 1.18f, .pan = 0.35f, .send = 1, .react = 0.5f } },
+        { "Low Timbale", 58, { .tune = 230, .material = 0.12f, .decay = 0.7f, .tone = 0.65f, .hardness = 0.9f, .position = 0.5f, .mass = 0.2f, .bend = 0.5f, .wires = 0, .density = 0, .shimmer = 0, .level = 0.38f, .pan = -0.35f, .send = 1, .react = 0.5f } },
+        { "High Timbale", 59, { .tune = 320, .material = 0.12f, .decay = 0.55f, .tone = 0.68f, .hardness = 0.9f, .position = 0.5f, .mass = 0.2f, .bend = 0.5f, .wires = 0, .density = 0, .shimmer = 0, .level = 0.51f, .pan = -0.45f, .send = 1, .react = 0.5f } },
+        { "Frame Drum", 60, { .tune = 110, .material = 0, .decay = 0.9f, .tone = 0.4f, .hardness = 0.45f, .position = 0.6f, .mass = 0.2f, .bend = 1, .wires = 0.12f, .density = 0, .shimmer = 0, .level = 0.54f, .pan = 0.15f, .send = 1, .react = 0.5f } },
+        { "Tabla", 61, { .tune = 262, .material = 0.05f, .decay = 0.8f, .tone = 0.3f, .hardness = 0.6f, .position = 0.25f, .mass = 0.2f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .level = 1.00f, .pan = -0.15f, .send = 1, .react = 0.5f } },
+        { "Low Log", 62, { .tune = 320, .material = 0.5f, .decay = 0.25f, .tone = 0.4f, .hardness = 0.65f, .position = 0.35f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 2.08f, .pan = 0.3f, .send = 0.8f, .react = 0.3f } },
+        { "High Log", 63, { .tune = 480, .material = 0.5f, .decay = 0.2f, .tone = 0.42f, .hardness = 0.65f, .position = 0.35f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 2.65f, .pan = 0.4f, .send = 0.8f, .react = 0.3f } },
+        { "Temple Block", 64, { .tune = 620, .material = 0.4f, .decay = 0.16f, .tone = 0.45f, .hardness = 0.7f, .position = 0.3f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 3.04f, .pan = -0.3f, .send = 0.8f, .react = 0.3f } },
+        { "Clave", 65, { .tune = 1750, .material = 0.35f, .decay = 0.1f, .tone = 0.6f, .hardness = 0.85f, .position = 0.3f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 3.89f, .pan = 0.2f, .send = 0.8f, .react = 0.2f } },
+        { "Shaker", 66, { .tune = 240, .material = 1, .decay = 0.07f, .tone = 1, .hardness = 0.8f, .position = 0.5f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 1, .shimmer = 1, .level = 3.89f, .pan = -0.4f, .send = 0.2f, .react = 0 } },
+        { "Tambourine", 67, { .tune = 300, .material = 1, .decay = 0.35f, .tone = 1, .hardness = 1, .position = 0.7f, .mass = 0.5f, .bend = 0, .wires = 0.15f, .density = 1, .shimmer = 0.8f, .level = 1.20f, .pan = 0.4f, .send = 0.3f, .react = 0 } },
+        // 面 C: 金属
+        { "Cowbell", 68, { .tune = 540, .material = 1, .decay = 0.35f, .tone = 0.5f, .hardness = 0.8f, .position = 0.4f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 2.59f, .pan = 0.1f, .send = 0.8f, .react = 0.3f } },
+        { "Low Agogo", 69, { .tune = 660, .material = 1, .decay = 0.6f, .tone = 0.5f, .hardness = 0.8f, .position = 0.35f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 2.19f, .pan = -0.25f, .send = 0.8f, .react = 0.3f } },
+        { "High Agogo", 70, { .tune = 990, .material = 1, .decay = 0.5f, .tone = 0.5f, .hardness = 0.8f, .position = 0.35f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 3.05f, .pan = -0.35f, .send = 0.8f, .react = 0.3f } },
+        { "Triangle", 71, { .tune = 1250, .material = 1, .decay = 3.5f, .tone = 0.97f, .hardness = 0.95f, .position = 0.8f, .mass = 0.8f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.43f, .pan = 0.35f, .send = 0.5f, .react = 0.1f } },
+        { "Splash", 72, { .tune = 92, .material = 1, .decay = 1.3f, .tone = 0.75f, .hardness = 0.95f, .position = 0.85f, .mass = 0.4f, .bend = 0, .wires = 0, .density = 1, .shimmer = 0.42f, .level = 0.93f, .pan = -0.3f, .send = 0.6f, .react = 0.4f } },
+        { "China", 73, { .tune = 62, .material = 1, .decay = 2.4f, .tone = 0.8f, .hardness = 1, .position = 0.9f, .mass = 0.4f, .bend = 0, .wires = 0, .density = 1, .shimmer = 0.5f, .level = 0.47f, .pan = 0.5f, .send = 0.6f, .react = 0.5f } },
+        { "Small Crash", 74, { .tune = 70, .material = 1, .decay = 3, .tone = 0.7f, .hardness = 0.95f, .position = 0.85f, .mass = 0.45f, .bend = 0, .wires = 0, .density = 1, .shimmer = 0.36f, .level = 0.54f, .pan = 0.35f, .send = 0.6f, .react = 0.5f } },
+        { "Ride Cup", 75, { .tune = 505, .material = 1, .decay = 3, .tone = 0.75f, .hardness = 0.95f, .position = 0.15f, .mass = 0.8f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.82f, .pan = 0.45f, .send = 0.6f, .react = 0.2f } },
+        { "Gong", 76, { .tune = 38, .material = 1, .decay = 8, .tone = 0.5f, .hardness = 0.4f, .position = 0.3f, .mass = 1, .bend = 0, .wires = 0, .density = 0.7f, .shimmer = 0.25f, .level = 1.38f, .pan = 0, .send = 0.8f, .react = 0.8f } },
+        { "Tam-Tam", 77, { .tune = 31, .material = 1, .decay = 8, .tone = 0.6f, .hardness = 0.35f, .position = 0.45f, .mass = 0.8f, .bend = 0, .wires = 0, .density = 1, .shimmer = 0.4f, .level = 1.80f, .pan = -0.1f, .send = 0.8f, .react = 0.8f } },
+        { "Anvil", 78, { .tune = 780, .material = 1, .decay = 1.1f, .tone = 0.92f, .hardness = 1, .position = 0.6f, .mass = 1.2f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.13f, .pan = 0.15f, .send = 0.8f, .react = 0.4f } },
+        { "Pipe", 79, { .tune = 330, .material = 0.9f, .decay = 2.4f, .tone = 0.75f, .hardness = 0.85f, .position = 0.5f, .mass = 0.5f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.79f, .pan = -0.2f, .send = 0.8f, .react = 0.5f } },
+        { "Plate", 80, { .tune = 141, .material = 1, .decay = 5, .tone = 0.65f, .hardness = 0.6f, .position = 0.4f, .mass = 0.5f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.59f, .pan = 0.05f, .send = 1, .react = 0.7f } },
+        { "Thunder Sheet", 81, { .tune = 27, .material = 1, .decay = 4, .tone = 0.7f, .hardness = 0.5f, .position = 0.7f, .mass = 0.3f, .bend = 0, .wires = 0, .density = 1, .shimmer = 0.5f, .level = 1.58f, .pan = 0, .send = 1, .react = 0.8f } },
+        { "Low Bell", 82, { .tune = 392, .material = 1, .decay = 6, .tone = 0.6f, .hardness = 0.7f, .position = 0.12f, .mass = 0.5f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.01f, .pan = -0.15f, .send = 1, .react = 0.5f } },
+        { "Chime", 83, { .tune = 1175, .material = 1, .decay = 5, .tone = 0.8f, .hardness = 0.85f, .position = 0.2f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.17f, .pan = 0.25f, .send = 0.8f, .react = 0.2f } },
+        // 面 D: 音程のある棒 (D の短い五音音階)。ほかの面を叩いたときにも、ここが響く
+        { "Bar D3", 84, { .tune = 146.83f, .material = 0.6f, .decay = 3.2f, .tone = 0.35f, .hardness = 0.40f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.91f, .pan = -0.45f, .send = 1, .react = 0.4f } },
+        { "Bar F3", 85, { .tune = 174.61f, .material = 0.6f, .decay = 3.08f, .tone = 0.35f, .hardness = 0.43f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.94f, .pan = -0.39f, .send = 1, .react = 0.4f } },
+        { "Bar G3", 86, { .tune = 196, .material = 0.6f, .decay = 2.96f, .tone = 0.35f, .hardness = 0.45f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.97f, .pan = -0.33f, .send = 1, .react = 0.4f } },
+        { "Bar A3", 87, { .tune = 220, .material = 0.6f, .decay = 2.84f, .tone = 0.35f, .hardness = 0.48f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.99f, .pan = -0.27f, .send = 1, .react = 0.4f } },
+        { "Bar C4", 88, { .tune = 261.63f, .material = 0.6f, .decay = 2.72f, .tone = 0.35f, .hardness = 0.51f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.03f, .pan = -0.21f, .send = 1, .react = 0.4f } },
+        { "Bar D4", 89, { .tune = 293.66f, .material = 0.6f, .decay = 2.6f, .tone = 0.35f, .hardness = 0.53f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.07f, .pan = -0.15f, .send = 1, .react = 0.4f } },
+        { "Bar F4", 90, { .tune = 349.23f, .material = 0.6f, .decay = 2.48f, .tone = 0.35f, .hardness = 0.56f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.12f, .pan = -0.09f, .send = 1, .react = 0.4f } },
+        { "Bar G4", 91, { .tune = 392, .material = 0.6f, .decay = 2.36f, .tone = 0.35f, .hardness = 0.59f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.16f, .pan = -0.03f, .send = 1, .react = 0.4f } },
+        { "Bar A4", 92, { .tune = 440, .material = 0.6f, .decay = 2.24f, .tone = 0.35f, .hardness = 0.61f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.22f, .pan = 0.03f, .send = 1, .react = 0.4f } },
+        { "Bar C5", 93, { .tune = 523.25f, .material = 0.6f, .decay = 2.12f, .tone = 0.35f, .hardness = 0.64f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.31f, .pan = 0.09f, .send = 1, .react = 0.4f } },
+        { "Bar D5", 94, { .tune = 587.33f, .material = 0.6f, .decay = 2, .tone = 0.35f, .hardness = 0.67f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.37f, .pan = 0.15f, .send = 1, .react = 0.4f } },
+        { "Bar F5", 95, { .tune = 698.46f, .material = 0.6f, .decay = 1.88f, .tone = 0.35f, .hardness = 0.69f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.52f, .pan = 0.21f, .send = 1, .react = 0.4f } },
+        { "Bar G5", 96, { .tune = 783.99f, .material = 0.6f, .decay = 1.76f, .tone = 0.35f, .hardness = 0.72f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.62f, .pan = 0.27f, .send = 1, .react = 0.4f } },
+        { "Bar A5", 97, { .tune = 880, .material = 0.6f, .decay = 1.64f, .tone = 0.35f, .hardness = 0.75f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.73f, .pan = 0.33f, .send = 1, .react = 0.4f } },
+        { "Bar C6", 98, { .tune = 1046.5f, .material = 0.6f, .decay = 1.52f, .tone = 0.35f, .hardness = 0.77f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 2.00f, .pan = 0.39f, .send = 1, .react = 0.4f } },
+        { "Bar D6", 99, { .tune = 1174.66f, .material = 0.6f, .decay = 1.4f, .tone = 0.35f, .hardness = 0.80f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 2.15f, .pan = 0.45f, .send = 1, .react = 0.4f } },
     } };
     return k;
 }

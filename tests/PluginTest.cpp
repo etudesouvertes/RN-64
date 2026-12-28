@@ -76,6 +76,56 @@ int main (int argc, char** argv)
         same &= std::abs (a.getParameters()[i]->getValue() - b.getParameters()[i]->getValue()) < 1e-5f;
     ok &= report ("state round trip", same);
 
+    // どの面のパッドも、自分のノートで鳴る。ノートと止め合いは変えられる
+    {
+        RN64Processor n;
+        n.setPlayConfigDetails (0, 2, 48000, 512);
+        n.apvts.getParameter ("coupling")->setValueNotifyingHost (0.0f);
+        n.prepareToPlay (48000, 512);
+        auto play = [&] (int note) { juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (10, note, 1.0f), 0); n.processBlock (buf, m); };
+        bool own = true;
+        for (int p = 0; p < RN64Processor::kPads; ++p)
+        {
+            n.processBlock (buf, off);
+            play (36 + p);
+            for (int q = 0; q < RN64Processor::kPads; ++q) own &= (n.motion[(size_t) q] > 0) == (q == p);
+        }
+        ok &= report ("notes 36-99 play the 64 pads", own);
+        n.setPadNote (40, 20);
+        n.setPadChoke (40, 3);
+        n.setPadChoke (48, 3);
+        n.processBlock (buf, off);
+        play (20);
+        const float ringing = n.motion[40];
+        play (84);
+        for (int i = 0; i < 15; ++i) n.processBlock (buf, none);
+        ok &= report ("changed note and choke group", ringing > 0 && n.motion[40] < 0.01f * ringing && n.motion[48] > 0);
+        juce::MemoryBlock st;
+        n.getStateInformation (st);
+        RN64Processor k;
+        k.setStateInformation (st.getData(), (int) st.getSize());
+        ok &= report ("note and choke are kept", k.padNote (40) == 20 && k.padChoke (40) == 3 && k.padNote (41) == 77 && k.padChoke (kit::OpenHat) == 1);
+
+        // 16 パッドのころに DAW へ保存した状態: 前の 16 パッドはそのまま、残りは同梱の音
+        n.apvts.getParameter ("p02_tune")->setValueNotifyingHost (0.25f);
+        n.getStateInformation (st);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (st.getData(), (int) st.getSize());
+        for (int i = xml->getNumChildElements(); --i >= 0;)
+        {
+            auto* c = xml->getChildElement (i);
+            const auto id = c->getStringAttribute ("id");
+            if (id == "link" || (id.startsWithChar ('p') && id.substring (1, 3).getIntValue() > 16)) xml->removeChildElement (c, true);
+        }
+        for (int p = 0; p < RN64Processor::kPads; ++p) for (auto* a2 : { "note", "choke" }) xml->removeAttribute (juce::Identifier (padParamId (p, a2)));
+        for (int p = 16; p < RN64Processor::kPads; ++p) xml->removeAttribute (juce::Identifier (padParamId (p, "name")));
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary (*xml, old);
+        RN64Processor o;
+        o.setStateInformation (old.getData(), (int) old.getSize());
+        ok &= report ("a 16-pad project still opens", std::abs (o.apvts.getParameter ("p02_tune")->getValue() - 0.25f) < 1e-4f && o.padNote (40) == 76 && o.padChoke (kit::ClosedHat) == 1
+                                                         && o.padName (63) == "Bar D6" && std::abs (o.apvts.getRawParameterValue ("p17_tune")->load() - 165) < 0.1f);
+    }
+
     // キットとパッドのファイル
     {
         auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("rn64-test-" + juce::Uuid().toString());
@@ -87,11 +137,14 @@ int main (int argc, char** argv)
         juce::String notice;
         ok &= report ("save a pad and a kit", a.savePad (3, padFile).isEmpty() && a.saveKit (kitFile).isEmpty());
         const auto saved = values (a);
+        a.setPadNote (50, 7);
+        a.setPadChoke (50, 5);
+        ok &= report ("save again with a new mapping", a.saveKit (kitFile).isEmpty());
 
         RN64Processor c;
         const auto before = values (c);
         ok &= report ("kit round trip with names", c.loadKit (kitFile, notice).isEmpty() && notice.isEmpty() && close (values (c), saved)
-                                                       && c.padName (3) == "My Pad" && c.padName (0) == "Kick" && c.kitName() == juce::String::fromUTF8 ("夜のキット v1.2"));
+                                                       && c.padNote (50) == 7 && c.padChoke (50) == 5 && c.padName (3) == "My Pad" && c.padName (0) == "Kick" && c.kitName() == juce::String::fromUTF8 ("夜のキット v1.2"));
         juce::MemoryBlock st;
         c.getStateInformation (st);
         RN64Processor d;
@@ -154,9 +207,11 @@ int main (int argc, char** argv)
         juce::Thread::sleep (60);  // 画面のタイマー (40 Hz) が回る時刻まで待つ
         juce::Timer::callPendingTimersSynchronously();
         auto file = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getChildFile ("editor.png");
-        file.deleteFile();
-        juce::FileOutputStream out (file);
-        juce::PNGImageFormat().writeImageToStream (ed->createComponentSnapshot (ed->getLocalBounds()), out);
+        auto snap = [&] (const juce::File& f) { f.deleteFile(); juce::FileOutputStream out (f); juce::PNGImageFormat().writeImageToStream (ed->createComponentSnapshot (ed->getLocalBounds()), out); };
+        snap (file);
+        ed->keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
+        ed->keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
+        snap (file.getSiblingFile ("editor_bank_c.png"));
     }
     std::printf ("%s\n", ok ? "all ok" : "FAILED");
     return ok ? 0 : 1;

@@ -28,7 +28,7 @@ inline juce::String cleanName (const juce::String& s, const juce::String& fallba
 
 inline juce::var toVar (const juce::RangedAudioParameter& p)
 {
-    return juce::String (p.convertFrom0to1 (p.getValue()), 6).getDoubleValue();
+    return juce::String (p.convertFrom0to1 (p.getValue()), 9).getDoubleValue();
 }
 
 inline juce::DynamicObject* newRoot (const char* format, const juce::String& name)
@@ -44,7 +44,7 @@ inline juce::DynamicObject* newRoot (const char* format, const juce::String& nam
 // 途中で失敗しても、元のファイルは壊れない (別名で書いてから入れ替える)。戻り値は、うまくいけば空
 inline juce::String write (const juce::File& f, const juce::var& root)
 {
-    const auto text = juce::JSON::toString (root, juce::JSON::FormatOptions().withSpacing (juce::JSON::Spacing::multiLine).withMaxDecimalPlaces (6));
+    const auto text = juce::JSON::toString (root, juce::JSON::FormatOptions().withSpacing (juce::JSON::Spacing::multiLine).withMaxDecimalPlaces (9));
     if (! f.getParentDirectory().createDirectory() || ! f.replaceWithText (text, false, false, "\n"))
         return "Could not write the file:\n" + f.getFullPathName();
     return {};

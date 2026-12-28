@@ -31,6 +31,11 @@ juce::String padParamId (int pad, const char* id)
     return "p" + juce::String (pad + 1).paddedLeft ('0', 2) + "_" + id;
 }
 
+juce::String padLabel (int pad)
+{
+    return juce::String::charToString ((juce::juce_wchar) ('A' + pad / rn64::kBank)) + juce::String (pad % rn64::kBank + 1).paddedLeft ('0', 2);
+}
+
 static juce::String valueText (float v, const juce::String& unit)
 {
     if (unit == "%") return juce::String (juce::roundToInt (v * 100)) + " %";
@@ -62,15 +67,16 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     layout.add (makeParam ("coupling", "Resonance", 0, 1, 0.5f, 0.5f, "%"));
     layout.add (makeParam ("react", "React", 0, 1, 0.5f, 0.5f, "%"));
+    layout.add (makeParam ("link", "Bank Link", 0, 1, 0.5f, 0.3f, "%"));
     layout.add (makeParam ("output", "Output", 0, 2, 1, 0.8f, "x"));
     for (int p = 0; p < RN64Processor::kPads; ++p)
     {
         const auto& kit = rn64::factoryKit()[(size_t) p];
-        auto group = std::make_unique<juce::AudioProcessorParameterGroup> ("pad" + juce::String (p + 1), kit.name, " | ");
+        auto group = std::make_unique<juce::AudioProcessorParameterGroup> ("pad" + juce::String (p + 1), padLabel (p), " | ");
         for (auto& d : padParamDefs())
-            group->addChild (makeParam (padParamId (p, d.id), juce::String (kit.name) + " " + d.name, d.lo, d.hi, d.centre, kit.p.*d.field, d.unit));
+            group->addChild (makeParam (padParamId (p, d.id), padLabel (p) + " " + d.name, d.lo, d.hi, d.centre, kit.p.*d.field, d.unit));
         // ミュートしたパッドは音だけが消え、叩けばほかのパッドを揺らす (共鳴だけを聴くため)
-        group->addChild (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { padParamId (p, "mute"), 1 }, juce::String (kit.name) + " Mute", false));
+        group->addChild (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { padParamId (p, "mute"), 1 }, padLabel (p) + " Mute", false));
         layout.add (std::move (group));
     }
     return layout;
@@ -91,8 +97,10 @@ RN64Processor::RN64Processor()
 {
     kit = kFactoryName;
     names = factoryNames();
+    setFactoryMapping();
     rawCoupling = apvts.getRawParameterValue ("coupling");
     rawReact = apvts.getRawParameterValue ("react");
+    rawLink = apvts.getRawParameterValue ("link");
     rawOutput = apvts.getRawParameterValue ("output");
     for (int p = 0; p < kPads; ++p)
     {
@@ -111,6 +119,7 @@ void RN64Processor::pushParams()
 {
     engine.setCoupling (rawCoupling->load());
     engine.setReact (rawReact->load());
+    engine.setLink (rawLink->load());
     outGain.setTargetValue (rawOutput->load());
     for (int p = 0; p < kPads; ++p)
     {
@@ -131,7 +140,9 @@ void RN64Processor::prepareToPlay (double sampleRate, int)
 
 void RN64Processor::strike (int pad, float velocity)
 {
-    engine.choke (rn64::factoryKit()[(size_t) pad].chokes);  // 閉じたハイハットが、開いたハイハットを止める
+    // 同じ番号のパッドを止める (閉じたハイハットが、開いたハイハットを止める)
+    if (const int group = padChoke (pad); group > 0)
+        for (int p = 0; p < kPads; ++p) if (p != pad && padChoke (p) == group) engine.choke (p);
     engine.strike (pad, velocity);
 }
 
@@ -156,7 +167,7 @@ void RN64Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         if (m.isNoteOn())
         {
             for (int p = 0; p < kPads; ++p)
-                if (rn64::factoryKit()[(size_t) p].note == m.getNoteNumber()) strike (p, m.getFloatVelocity());
+                if (padNote (p) == m.getNoteNumber()) strike (p, m.getFloatVelocity());
         }
         else if (m.isAllSoundOff()) engine.reset();
     }
@@ -177,6 +188,11 @@ void RN64Processor::getStateInformation (juce::MemoryBlock& dest)
         const juce::ScopedLock l (nameLock);
         state.setProperty ("kitName", kit, nullptr);
         for (int p = 0; p < kPads; ++p) state.setProperty (juce::Identifier (padParamId (p, "name")), names[(size_t) p], nullptr);
+        for (int p = 0; p < kPads; ++p)
+        {
+            state.setProperty (juce::Identifier (padParamId (p, "note")), padNote (p), nullptr);
+            state.setProperty (juce::Identifier (padParamId (p, "choke")), padChoke (p), nullptr);
+        }
     }
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
@@ -190,6 +206,12 @@ void RN64Processor::setStateInformation (const void* data, int size)
     // 名前を保存していなかったころの状態では、同梱のキットの名前にする
     auto n = factoryNames();
     for (int p = 0; p < kPads; ++p) n[(size_t) p] = KitFile::cleanName (state.getProperty (juce::Identifier (padParamId (p, "name"))).toString(), n[(size_t) p]);
+    for (int p = 0; p < kPads; ++p)
+    {
+        const auto& f = rn64::factoryKit()[(size_t) p];
+        setPadNote (p, state.getProperty (juce::Identifier (padParamId (p, "note")), f.note));
+        setPadChoke (p, state.getProperty (juce::Identifier (padParamId (p, "choke")), f.choke));
+    }
     setNames (KitFile::cleanName (state.getProperty ("kitName").toString(), kFactoryName), n);
 }
 
@@ -203,6 +225,18 @@ void RN64Processor::setNames (const juce::String& kitName, const std::array<juce
     ++nameVersion;
 }
 
+void RN64Processor::setPadNote (int pad, int note) { notes[(size_t) pad] = juce::jlimit (0, 127, note); ++nameVersion; }
+void RN64Processor::setPadChoke (int pad, int group) { chokes[(size_t) pad] = juce::jlimit (0, kChokeGroups, group); ++nameVersion; }
+
+void RN64Processor::setFactoryMapping()
+{
+    for (int p = 0; p < kPads; ++p)
+    {
+        setPadNote (p, rn64::factoryKit()[(size_t) p].note);
+        setPadChoke (p, rn64::factoryKit()[(size_t) p].choke);
+    }
+}
+
 void RN64Processor::setPadName (int pad, const juce::String& name)
 {
     {
@@ -213,7 +247,7 @@ void RN64Processor::setPadName (int pad, const juce::String& name)
     updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
-static const char* const kGlobalIds[] { "coupling", "react", "output" };
+static const char* const kGlobalIds[] { "coupling", "react", "link", "output" };
 
 juce::String RN64Processor::saveKit (const juce::File& file)
 {
@@ -227,6 +261,8 @@ juce::String RN64Processor::saveKit (const juce::File& file)
     {
         auto* o = new juce::DynamicObject();
         o->setProperty ("name", padName (p));
+        o->setProperty ("note", padNote (p));
+        o->setProperty ("choke", padChoke (p));
         o->setProperty ("mute", padParam (p, "mute")->getValue() > 0.5f);
         auto* v = new juce::DynamicObject();
         for (auto& d : padParamDefs()) v->setProperty (d.id, KitFile::toVar (*padParam (p, d.id)));
@@ -260,11 +296,15 @@ juce::String RN64Processor::loadKit (const juce::File& file, juce::String& notic
         values.add (prm, globals.getProperty (id, {}), prm->getDefaultValue());
     }
     auto n = factoryNames();
+    std::array<int, kPads> note {}, choke {};
+    auto whole = [] (const juce::var& v, int fallback) { return v.isInt() ? (int) v : fallback; };
     for (int p = 0; p < kPads; ++p)
     {
         const auto pad = p < list->size() ? (*list)[p] : juce::var();
         const auto params = pad.getProperty ("params", {});
         n[(size_t) p] = KitFile::cleanName (pad.getProperty ("name", {}).toString(), n[(size_t) p]);
+        note[(size_t) p] = whole (pad.getProperty ("note", {}), rn64::factoryKit()[(size_t) p].note);
+        choke[(size_t) p] = whole (pad.getProperty ("choke", {}), rn64::factoryKit()[(size_t) p].choke);
         values.add (padParam (p, "mute"), pad.getProperty ("mute", {}), 0.0f);
         for (auto& d : padParamDefs())
         {
@@ -274,6 +314,7 @@ juce::String RN64Processor::loadKit (const juce::File& file, juce::String& notic
     }
     keepForUndo();
     values.apply();
+    for (int p = 0; p < kPads; ++p) { setPadNote (p, note[(size_t) p]); setPadChoke (p, choke[(size_t) p]); }
     setNames (KitFile::cleanName (file.getFileNameWithoutExtension(), "Untitled"), n);
     updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
     notice = values.notice (root);
@@ -316,6 +357,7 @@ void RN64Processor::loadFactoryKit()
 {
     keepForUndo();
     for (auto* p : getParameters()) if (p->getValue() != p->getDefaultValue()) p->setValueNotifyingHost (p->getDefaultValue());
+    setFactoryMapping();
     setNames (kFactoryName, factoryNames());
     updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }

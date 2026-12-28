@@ -14,11 +14,13 @@ struct PadParamDef
 constexpr size_t kPadKnobs = 15;
 const std::array<PadParamDef, kPadKnobs>& padParamDefs();  // 画面に並べる順
 juce::String padParamId (int pad, const char* id);
+juce::String padLabel (int pad);  // 「A01」の形。面とその中の番号
 
 class RN64Processor : public juce::AudioProcessor
 {
 public:
-    static constexpr int kPads = rn64::kKitPads;  // 音源は 64 まで動く
+    static constexpr int kPads = rn64::kKitPads;
+    static constexpr int kChokeGroups = 8;
 
     RN64Processor();
 
@@ -58,6 +60,12 @@ public:
     void undoLoad();  // 最後の読み込みの前に戻す。もう一度呼ぶと、読み込んだ後に戻る
 
     juce::String kitName() const { const juce::ScopedLock l (nameLock); return kit; }
+    // ノートと止め合いは、音ではなくパッドの位置に付く。DAW から動かすつまみではなく、キットと DAW の状態に保存する
+    int padNote (int pad) const { return notes[(size_t) pad].load(); }
+    int padChoke (int pad) const { return chokes[(size_t) pad].load(); }  // 同じ番号のパッドは互いに止め合う。0 = なし
+    void setPadNote (int pad, int note);
+    void setPadChoke (int pad, int group);
+
     juce::String padName (int pad) const { const juce::ScopedLock l (nameLock); return names[(size_t) pad]; }
     std::atomic<int> nameVersion { 0 };  // 名前が変わるたびに増える (画面用)
 
@@ -70,18 +78,21 @@ private:
     juce::RangedAudioParameter* padParam (int pad, const char* id) const { return apvts.getParameter (padParamId (pad, id)); }
     void setNames (const juce::String& kitName, const std::array<juce::String, kPads>&);
     void setPadName (int pad, const juce::String&);
+    void setFactoryMapping();
     void keepForUndo() { undoState.reset(); getStateInformation (undoState); }
 
     juce::CriticalSection nameLock;  // DAW は、画面とは別のスレッドで状態を読み書きすることがある
     juce::String kit;
     std::array<juce::String, kPads> names;
     juce::MemoryBlock undoState;
+    std::array<std::atomic<int>, kPads> notes {}, chokes {};
 
     rn64::Engine engine { kPads };
     std::array<std::array<std::atomic<float>*, kPadKnobs>, kPads> raw {};
     std::array<std::atomic<float>*, kPads> rawMute {};
     std::atomic<float>* rawCoupling = nullptr;
     std::atomic<float>* rawReact = nullptr;
+    std::atomic<float>* rawLink = nullptr;
     std::atomic<float>* rawOutput = nullptr;
     std::array<std::atomic<float>, kPads> uiStrike {};
     juce::SmoothedValue<float> outGain { 1.0f };

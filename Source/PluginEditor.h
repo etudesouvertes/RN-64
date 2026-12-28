@@ -1,7 +1,7 @@
 #pragma once
 #include "PluginProcessor.h"
 
-// 画面: 左に 4×4 のパッド (左下が MIDI 36)、中央に選んでいるパッドのつまみ、右に全体のつまみ
+// 画面: 左に 4×4 のパッド (A〜D の 4 面を切り替える。左下が 1 番)、中央に選んでいるパッドのつまみ、右に全体のつまみ
 class RN64Editor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -9,7 +9,7 @@ public:
     ~RN64Editor() override;
     void paint (juce::Graphics&) override;
     void resized() override;
-    bool keyPressed (const juce::KeyPress&) override;  // 1〜4・Q〜R・A〜F・Z〜V の 4 段で叩く
+    bool keyPressed (const juce::KeyPress&) override;  // 1〜4・Q〜R・A〜F・Z〜V の 4 段で、出ている面を叩く。← → で面を替える
 
 private:
     struct Look : juce::LookAndFeel_V4
@@ -39,6 +39,8 @@ private:
     void setUpKnob (Knob&, const juce::String& name);
     void attach (Knob&, const juce::String& id);
     void selectPad (int);
+    void showBank (int);
+    void refreshMapping();
     void timerCallback() override;
 
     // キットとパッドのメニュー
@@ -51,7 +53,12 @@ private:
     RN64Processor& proc;
     Look look;
     std::vector<std::unique_ptr<PadView>> pads;
-    std::array<Knob, 3> global;               // Resonance・React・Output
+    std::array<Knob, 4> global;               // Resonance・React・Bank Link・Output
+    std::array<juce::TextButton, rn64::kBanks> bankButtons;
+    std::array<float, rn64::kBanks> bankGlow {};
+    int bank = 0;
+    juce::Slider note { juce::Slider::LinearBar, juce::Slider::TextBoxLeft }, choke { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
+    juce::Label mapLabel;
     std::array<Knob, kPadKnobs> padKnobs;     // 選んでいるパッドのつまみ。選び直すと、つなぎ先のパラメーターを替える
     int selected = -1;
     juce::TextButton kitButton, padButton { "Pad..." };
