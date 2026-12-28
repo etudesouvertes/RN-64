@@ -17,6 +17,7 @@ const std::array<PadParamDef, kPadKnobs>& padParamDefs()
         { "wires",    "Wires",    &PadParams::wires,    0.0f,  1.0f,    0.5f,   "%" },
         { "density",  "Density",  &PadParams::density,  0.0f,  1.0f,    0.5f,   "%" },
         { "shimmer",  "Shimmer",  &PadParams::shimmer,  0.0f,  1.0f,    0.4f,   "%" },
+        { "tube",     "Tube",     &PadParams::tube,     0.0f,  1.0f,    0.5f,   "%" },
         { "send",     "Send",     &PadParams::send,     0.0f,  1.0f,    0.5f,   "%" },
         { "mass",     "Mass",     &PadParams::mass,     0.1f,  10.0f,   1.0f,   "x" },
         { "react",    "React",    &PadParams::react,    0.0f,  1.0f,    0.5f,   "%" },
@@ -30,6 +31,10 @@ juce::String padParamId (int pad, const char* id)
 {
     return "p" + juce::String (pad + 1).paddedLeft ('0', 2) + "_" + id;
 }
+
+// あとから加えたつまみ。それを知らない古いファイルや DAW の状態では、同梱の音の値ではなく、効かない値 (0) で読む。
+// 同梱の値で読むと、前に作った音に、入れていない効果が加わってしまう
+static bool addedLater (const juce::String& id) { return id == "tube"; }
 
 juce::String padLabel (int pad)
 {
@@ -201,7 +206,16 @@ void RN64Processor::setStateInformation (const void* data, int size)
 {
     auto xml = getXmlFromBinary (data, size);
     if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return;
-    const auto state = juce::ValueTree::fromXml (*xml);
+    auto state = juce::ValueTree::fromXml (*xml);
+    for (int p = 0; p < kPads; ++p)
+        for (auto& d : padParamDefs())
+            if (addedLater (d.id) && state.getChildWithProperty ("id", padParamId (p, "tune")).isValid() && ! state.getChildWithProperty ("id", padParamId (p, d.id)).isValid())
+            {
+                juce::ValueTree v ("PARAM");
+                v.setProperty ("id", padParamId (p, d.id), nullptr);
+                v.setProperty ("value", 0.0f, nullptr);
+                state.appendChild (v, nullptr);
+            }
     apvts.replaceState (state);
     // 名前を保存していなかったころの状態では、同梱のキットの名前にする
     auto n = factoryNames();
@@ -309,7 +323,7 @@ juce::String RN64Processor::loadKit (const juce::File& file, juce::String& notic
         for (auto& d : padParamDefs())
         {
             auto* prm = padParam (p, d.id);
-            values.add (prm, params.getProperty (d.id, {}), prm->getDefaultValue());
+            values.add (prm, params.getProperty (d.id, {}), params.isObject() && addedLater (d.id) ? 0.0f : prm->getDefaultValue());
         }
     }
     keepForUndo();

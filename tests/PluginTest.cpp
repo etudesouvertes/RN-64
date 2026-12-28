@@ -123,7 +123,7 @@ int main (int argc, char** argv)
         RN64Processor o;
         o.setStateInformation (old.getData(), (int) old.getSize());
         ok &= report ("a 16-pad project still opens", std::abs (o.apvts.getParameter ("p02_tune")->getValue() - 0.25f) < 1e-4f && o.padNote (40) == 76 && o.padChoke (kit::ClosedHat) == 1
-                                                         && o.padName (63) == "Bar D6" && std::abs (o.apvts.getRawParameterValue ("p17_tune")->load() - 165) < 0.1f);
+                                                         && o.padName (63) == "Long Tube 4" && std::abs (o.apvts.getRawParameterValue ("p17_tune")->load() - 165) < 0.1f);
     }
 
     // キットとパッドのファイル
@@ -170,6 +170,26 @@ int main (int argc, char** argv)
         c.loadFactoryPad (7, kit::Snare);
         ok &= report ("factory sound into a pad", c.padName (7) == "Snare" && std::abs (c.apvts.getRawParameterValue ("p08_tune")->load() - 194) < 0.1f);
 
+        // Tube を知らない古いキットと DAW の状態では、筒の音 (D05) でも Tube は 0。つまみの初期値は 0 ではない
+        {
+            RN64Processor t;
+            const auto tubeId = padParamId (52, "tube");
+            const bool factoryHasTube = t.apvts.getRawParameterValue (tubeId)->load() > 0.5f;
+            const auto f = dir.getChildFile ("old.rn64kit");
+            bool good = factoryHasTube && t.saveKit (f).isEmpty();
+            auto root = juce::JSON::parse (f.loadFileAsString());
+            for (auto& pad : *root.getProperty ("pads", {}).getArray()) pad.getProperty ("params", {}).getDynamicObject()->removeProperty ("tube");
+            f.replaceWithText (juce::JSON::toString (root));
+            good = good && t.loadKit (f, notice).isEmpty() && t.apvts.getRawParameterValue (tubeId)->load() == 0.0f;
+            t.loadFactoryKit();
+            t.getStateInformation (st);
+            auto xml = juce::AudioProcessor::getXmlFromBinary (st.getData(), (int) st.getSize());
+            for (int i = xml->getNumChildElements(); --i >= 0;) if (xml->getChildElement (i)->getStringAttribute ("id").endsWith ("_tube")) xml->removeChildElement (xml->getChildElement (i), true);
+            juce::AudioProcessor::copyXmlToBinary (*xml, st);
+            t.setStateInformation (st.getData(), (int) st.getSize());
+            ok &= report ("sounds from before Tube stay as they were", good && t.apvts.getRawParameterValue (tubeId)->load() == 0.0f);
+        }
+
         // 壊れたファイル・別の種類のファイルでは、何も変わらない
         const auto now = values (c);
         auto put = [&] (const char* name, const juce::String& t) { auto f = dir.getChildFile (name); f.replaceWithText (t); return f; };
@@ -212,6 +232,9 @@ int main (int argc, char** argv)
         ed->keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
         ed->keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
         snap (file.getSiblingFile ("editor_bank_c.png"));
+        ed->keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
+        ed->keyPressed (juce::KeyPress ('S'));
+        snap (file.getSiblingFile ("editor_bank_d.png"));
     }
     std::printf ("%s\n", ok ? "all ok" : "FAILED");
     return ok ? 0 : 1;

@@ -11,7 +11,7 @@ struct PadParamDef
     float lo, hi, centre;  // centre: つまみの真ん中の値
     const char* unit;
 };
-constexpr size_t kPadKnobs = 15;
+constexpr size_t kPadKnobs = 16;
 const std::array<PadParamDef, kPadKnobs>& padParamDefs();  // 画面に並べる順
 juce::String padParamId (int pad, const char* id);
 juce::String padLabel (int pad);  // 「A01」の形。面とその中の番号

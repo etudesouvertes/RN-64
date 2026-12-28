@@ -323,12 +323,12 @@ void RN64Editor::resized()
     for (int p = 0; p < (int) pads.size(); ++p)
         pads[(size_t) p]->setBounds (kMargin + (p % 4) * (kPadW + kGap), kHead + (3 - (p % rn64::kBank) / 4) * rowH, kPadW, rowH - kGap);
     for (int i = 0; i < (int) kPadKnobs; ++i)
-        place (padKnobs[(size_t) i], { kPanelX + 8 + (i % 4) * kKnobW, kHead + 8 + (i / 4) * (rowH - 1), kKnobW, kKnobH });
-    // 16 番目のます目: MIDI ノートと止め合い
-    juce::Rectangle<int> cell (kPanelX + 8 + 3 * kKnobW, kHead + 8 + 3 * (rowH - 1), kKnobW, kKnobH);
-    mapLabel.setBounds (cell.removeFromTop (18));
-    note.setBounds (cell.removeFromTop (28).reduced (3, 2));
-    choke.setBounds (cell.removeFromTop (28).reduced (3, 2));
+        place (padKnobs[(size_t) i], { kPanelX + 8 + (i % 4) * kKnobW, kHead + 6 + (i / 4) * 98, kKnobW, kKnobH });
+    // 一番下の段: MIDI ノートと止め合い
+    juce::Rectangle<int> row (kPanelX + 8, kHead + 6 + 4 * 98 + 2, 4 * kKnobW, 22);
+    mapLabel.setBounds (row.removeFromLeft (56));
+    note.setBounds (row.removeFromLeft (150).reduced (3, 0));
+    choke.setBounds (row.removeFromLeft (130).reduced (3, 0));
     place (global[0], { kSideX, kHead, kSideW, 140 });
     place (global[1], { kSideX + 22, kHead + 146, kSideW - 44, 92 });
     place (global[2], { kSideX + 22, kHead + 242, kSideW - 44, 92 });

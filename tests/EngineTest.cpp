@@ -122,6 +122,7 @@ int main (int argc, char** argv)
                         pp.tone = u (g); pp.hardness = u (g); pp.position = u (g); pp.mass = 0.1f * std::pow (100.0f, u (g));
                         pp.bend = 24 * u (g); pp.wires = u (g); pp.send = u (g) < 0.2f ? 0.0f : u (g);
                         if (u (g) < 0.4f) { pp.density = u (g); pp.shimmer = u (g); }
+                        if (u (g) < 0.4f) pp.tube = u (g);
                         return pp; };
                     for (int p = 0; p < n; ++p) e.setPad (p, rnd());
                     e.setCoupling (1);
@@ -220,6 +221,43 @@ int main (int argc, char** argv)
             }
         d = text ("energy stays within %.2f dB over 1.7-3.7 s", worst);
         return worst < 0.1;
+    } });
+
+    // 筒: 片側が閉じた筒なので、基音の 1・3・5・7 倍が鳴り、皮の 1.59 倍の音より前に出る。Tube 0 では逆
+    checks.push_back ({ "tube rings at 1 3 5 7", [] (std::string& d)
+    {
+        double margin[2] {};
+        for (int k = 0; k < 2; ++k)
+        {
+            Engine e (1); auto p = factoryKit()[52].p; if (k == 0) p.tube = 0; e.setPad (0, p); e.prepare (48000);
+            auto x = play (e, { { 0, 0, 0.9f } }, 0.4, 48000);
+            auto amp = [&] (double ratio) {
+                double re = 0, im = 0; const size_t a = 1440, n = 9600;
+                for (size_t i = 0; i < n; ++i) { const double w = 0.5 - 0.5 * std::cos (2 * kPi * (double) i / (double) n), ph = 2 * kPi * p.tune * ratio * (double) i / 48000; re += w * x[a + i] * std::cos (ph); im += w * x[a + i] * std::sin (ph); }
+                return db (std::sqrt (re * re + im * im)); };
+            double low = amp (1);
+            for (double o : { 3.0, 5.0, 7.0 }) low = std::min (low, amp (o) + 6 * std::log2 (o));  // 高い倍音ほど小さいのは自然なので、オクターブあたり 6 dB まで許す
+            margin[k] = low - amp (1.593);
+        }
+        d = text ("weakest of 1 3 5 7 vs the head's 1.59: %+.1f dB without, %+.1f dB with", margin[0], margin[1]);
+        return margin[1] > 6 && margin[1] > margin[0] + 6;
+    } });
+
+    // Tube も、エネルギーを移すだけで作らないこと
+    checks.push_back ({ "tube makes no energy", [] (std::string& d)
+    {
+        double worst = -999;
+        for (double fs : { 44100.0, 96000.0 })
+            for (float tune : { 60.0f, 260.0f, 1200.0f })
+            {
+                Engine e (1); PadParams p; p.tune = tune; p.tube = 1; p.decay = 1e6f; p.tone = 1; e.setPad (0, p); e.prepare (fs); e.strike (0, 1);
+                std::vector<float> L (1024), R (1024);
+                e.render (L.data(), R.data(), 1024);
+                double last = e.pad (0).energy();
+                for (int b = 0; b < 100; ++b) { e.render (L.data(), R.data(), 1024); const double en = e.pad (0).energy(); worst = std::max (worst, 10 * std::log10 (en / last)); last = en; }
+            }
+        d = text ("largest step %+.4f dB (the air loses energy, so it must not rise)", worst);
+        return worst < 0.001;
     } });
 
     // 柔らかいもので叩いたシンバルの、高い響きが遅れて湧くこと。弱く叩いたときは湧き方が小さいこと
@@ -369,6 +407,19 @@ int main (int argc, char** argv)
             writeWav (dir + "/cymbal_swell.wav", L, R, 48000);
         }
 
+        // 面 D: ゴングバス 4 種、筒を低い方から、長い筒、速い下降のフィル 2 回
+        std::vector<Hit> dd;
+        for (int i = 0; i < 4; ++i) dd.push_back ({ i * 1.2, 48 + i, 0.95f });
+        for (int i = 0; i < 8; ++i) dd.push_back ({ 5.2 + i * 0.35, 52 + i, 0.9f });
+        for (int i = 0; i < 4; ++i) dd.push_back ({ 8.4 + i * 0.45, 60 + i, 0.9f });
+        for (int k = 0; k < 2; ++k)
+        {
+            for (int i = 0; i < 16; ++i) dd.push_back ({ 10.8 + k * 2.4 + i * 0.09, 59 - i / 2, i % 2 ? 0.65f : 0.95f });
+            dd.push_back ({ 10.8 + k * 2.4 + 16 * 0.09, 48, 1.0f });
+        }
+        write ("bank_d_dry", 0, 0, dd, 18);
+        write ("bank_d_resonance", 50, 50, dd, 18, 30);
+
         // 4 小節 (110 BPM): 前半は刻み、後半はタムと金属
         std::vector<Hit> groove;
         const double st = 60.0 / 110 / 4;
@@ -400,7 +451,7 @@ int main (int argc, char** argv)
         write ("groove_link030", 50, 50, groove, secs, 30);
         write ("groove_link100", 50, 50, groove, secs, 100);
 
-        // 4 面を使うリズム: コンガとログ、カウベル、五音音階の棒
+        // 4 面を使うリズム: コンガとログ、カウベル、ゴングバスと筒
         std::vector<Hit> all;
         std::swap (groove, all);
         for (int bar = 0; bar < 4; ++bar)
@@ -412,10 +463,9 @@ int main (int argc, char** argv)
             line (bar, 17, "...5...6.6......");
             line (bar, 27, ".5......5....5..");
             line (bar, 32, bar % 2 ? "7..5..7...5....." : "7..5..7.........");
-            const int root[] { 48, 51, 49, 50 };
-            line (bar, root[bar], "8.......6.......");
-            line (bar, root[bar] + 5, "...6......6.....");
-            line (bar, root[bar] + 8, "......5......6..");
+            // ゴングバスは小節の頭、筒は小節の後ろへ下っていく
+            line (bar, bar % 2 ? 49 : 48, "8...............");
+            if (bar % 2) for (int i = 0; i < 8; ++i) { std::string s (16, '.'); s[(size_t) (8 + i)] = (char) ('6' + i % 3); line (bar, 59 - i, s.c_str()); }
             if (bar == 0) line (bar, 40, "5...............");
             if (bar == 3) line (bar, 37, "............6...");
         }

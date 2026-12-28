@@ -45,6 +45,7 @@ struct PadParams
     float wires = 0;        // 響き線 (0〜1)
     float density = 0;      // モードの数 (0 = 64 個、1 = 512 個)。シンバルの密な響きに使う
     float shimmer = 0;      // 強く揺れたときに、響きがモードの間で混ざって高い音が湧く度合い
+    float tube = 0;         // 胴の筒の中の空気が鳴る度合い (0〜1)。筒の長さは、Tune の高さで鳴るものとする
     float level = 1;        // 音量 (倍率)
     float pan = 0;          // -1〜1
     float send = 1;         // 共鳴への参加 (0 = 参加しない)
@@ -62,6 +63,7 @@ struct ModeTables
     std::array<std::array<float, kR>, kModes> drumShape {};  // 半径方向の形 (r = 0〜1)
     std::array<int, kModes> plateMx {}, plateMy {};
     std::array<float, kModes> portDrum {}, portPlate {}, pickDrum {}, pickPlate {};  // 結合点と収音点の値
+    std::array<float, kModes> volDrum {}, volPlate {};  // 面全体が押し出す空気の量
 
     static const ModeTables& get() { static const ModeTables t; return t; }
 
@@ -114,6 +116,8 @@ private:
         {
             drumLog[i] = std::log (d[i].z / d[0].z);
             drumM[i] = d[i].m;
+            volDrum[i] = d[i].m == 0 ? (float) ((std::cyl_bessel_j (1.0, d[i].z) > 0 ? 2.0 : -2.0) / d[i].z) : 0.0f;
+            volPlate[i] = p[i].m % 2 && p[i].n % 2 ? (float) (8 / (kPi * kPi * p[i].m * p[i].n)) : 0.0f;
             const double norm = (d[i].m == 0 ? 1.0 : std::sqrt (2.0)) / std::abs (std::cyl_bessel_j (d[i].m + 1.0, d[i].z));
             for (int k = 0; k < kR; ++k)
                 drumShape[i][k] = (float) (norm * std::cyl_bessel_j ((double) d[i].m, d[i].z * k / (kR - 1.0)));
@@ -160,6 +164,8 @@ public:
     {
         std::fill (std::begin (q), std::end (q), 0.0f);
         std::fill (std::begin (v), std::end (v), 0.0f);
+        std::fill (std::begin (airQ), std::end (airQ), 0.0f);
+        std::fill (std::begin (airV), std::end (airV), 0.0f);
         u = bendEnv = wireEnv = hpState = hpPrev = lpState = 0;
         pulsePos = pulseLen = 0;
         awake = false;
@@ -183,6 +189,7 @@ public:
         lin (now.position, target.position); lin (now.bend, target.bend); lin (now.wires, target.wires);
         lin (now.level, target.level); lin (now.pan, target.pan); lin (now.send, target.send);
         lin (now.density, target.density); lin (now.shimmer, target.shimmer);
+        lin (now.tube, target.tube);
         now.react = target.react;
         dirty = false;
         return true;
@@ -232,6 +239,7 @@ public:
             mob += 0.5 * (double) phcRaw[i] * phc[i] * dt;
         }
         if (now.shimmer > 0) updateMixer();
+        if (now.tube > 0) updateTube (m, top);
         const double a = (now.pan + 1) * 0.25 * kPi;
         gainL = now.level * (float) (std::cos (a) * std::sqrt (2.0));
         gainR = now.level * (float) (std::sin (a) * std::sqrt (2.0));
@@ -264,6 +272,7 @@ public:
         const float b = 1.0f + bendRange * bendEnv;
         bendEnv *= bendDecay;
         if (now.shimmer > 0) shimmer (b * b);
+        if (now.tube > 0) driveTube (b * b, F * dt);
         const __m256 b2 = _mm256_set1_ps (b * b), fs8 = _mm256_set1_ps (F * dt), ck = _mm256_set1_ps (chokeMul);
         __m256 au = _mm256_setzero_ps();
         for (int i = 0; i < modes; i += 8)
@@ -290,7 +299,8 @@ public:
             _mm256_store_ps (q + i, _mm256_fmadd_ps (d, x, _mm256_load_ps (q + i)));
             ay = _mm256_fmadd_ps (_mm256_load_ps (php + i), x, ay);
         }
-        float y = hsum (ay);
+        float y = hsum (ay) * (1 - kAirMask * now.tube);  // 筒のある太鼓では、皮の雑多な倍音より筒の音が前に出る
+        if (now.tube > 0) for (int k = 0; k < kAir; ++k) y += airOut[k] * airV[k];
         if (now.wires > 0) y += wireNoise (y);
         return y;
     }
@@ -303,6 +313,7 @@ public:
         if (pulsePos < pulseLen) return;
         float e = 0;
         for (int i = 0; i < modes; ++i) e = std::max (e, std::abs (v[i]) + std::abs (q[i]) * std::sqrt (omega2[i]));
+        if (now.tube > 0) for (int k = 0; k < kAir; ++k) e = std::max (e, std::abs (airV[k]) + std::abs (airQ[k]) * std::sqrt (airOmega2[k]));
         if (e * now.mass < 1e-5f && wireEnv < 1e-6f) reset();
     }
 
@@ -315,6 +326,12 @@ public:
             const double o = omega2[i], w = v[i] - 0.5 * dt * o * q[i];
             e += 0.5 * (w * w + o * (1 - 0.25 * dt * dt * o) * q[i] * q[i]);
         }
+        if (now.tube > 0)
+            for (int k = 0; k < kAir; ++k)
+            {
+                const double o = airOmega2[k], w = airV[k] - 0.5 * dt * o * airQ[k];
+                e += 0.5 * (w * w + o * (1 - 0.25 * dt * dt * o) * airQ[k] * airQ[k]);
+            }
         return e;
     }
 
@@ -322,6 +339,60 @@ public:
 
 private:
     void silence (int i) { omega2[i] = c1[i] = c2[i] = phs[i] = phc[i] = phcRaw[i] = php[i] = q[i] = v[i] = 0; for (auto& x : mixer) x[i] = 0; }
+
+    // Tube: 上を皮でふさぎ、下が開いた筒の空気の柱。基音と、その 3・5・7… 倍で鳴る。
+    // 皮が押し出す空気の速さと、皮の裏の圧力は、互いに力を及ぼし合う (ジャイロ結合)。Shimmer と同じく、w を 2 本の向きの
+    // 張る面で回すので、エネルギーは皮と空気の間を移るだけ。結合は、空気の減衰より弱くして、音程が 2 つに割れないようにする。
+    void updateTube (float m, double top)
+    {
+        const auto& t = ModeTables::get();
+        double n = 1e-12;
+        for (int i = 0; i < modes; ++i)
+        {
+            volume[i] = omega2[i] > 0 ? (1 - m) * t.volDrum[i] + m * t.volPlate[i] : 0.0f;
+            n += (double) volume[i] * volume[i];
+        }
+        for (int i = 0; i < modes; ++i) volume[i] *= (float) (1 / std::sqrt (n));
+        const double w1 = 2 * kPi * now.tune, sigma1 = w1 / (2 * kAirQ);
+        const float half = (float) (0.5 * kAirGrip * sigma1 * std::min (1.0f, 4 * now.tube) * dt);
+        airCos = (1 - half * half) / (1 + half * half);
+        airSin = 2 * half / (1 + half * half);
+        for (int k = 0; k < kAir; ++k)
+        {
+            const double order = 2 * k + 1, f = now.tune * order;
+            if (f > top) { airOmega2[k] = airC1[k] = airC2[k] = airOut[k] = airHit[k] = airQ[k] = airV[k] = 0; continue; }
+            const double om = 2.0 * fs * std::sin (kPi * f / fs), sig = sigma1 * std::pow (order, kAirLoss);  // 高い響きほど、口から逃げて早く消える
+            airOmega2[k] = (float) (om * om);
+            airC1[k] = (float) ((1 - sig * dt) / (1 + sig * dt));
+            airC2[k] = (float) (om * om * dt / (1 + sig * dt));
+            airOut[k] = (float) (now.tube * kAirLevel * std::pow (order, kAirTilt) * std::sqrt (now.mass) * (k % 2 ? -1 : 1));
+            airHit[k] = (float) (now.tube * kAirHit / std::sqrt (now.mass) / (1 + sig * dt));
+        }
+    }
+
+    void driveTube (float b2, float impulse)
+    {
+        const __m256 h = _mm256_set1_ps (0.5f * dt * b2);
+        __m256 a8 = _mm256_setzero_ps();
+        for (int i = 0; i < modes; i += 8)
+        {
+            const __m256 w = _mm256_fnmadd_ps (_mm256_mul_ps (h, _mm256_load_ps (omega2 + i)), _mm256_load_ps (q + i), _mm256_load_ps (v + i));
+            a8 = _mm256_fmadd_ps (_mm256_load_ps (volume + i), w, a8);
+        }
+        const float before = hsum (a8);
+        float head = before;
+        for (int k = 0; k < kAir; ++k)
+        {
+            if (airOmega2[k] <= 0) continue;
+            const float w = airV[k] - 0.5f * dt * airOmega2[k] * airQ[k];
+            const float w2 = airCos * w + airSin * head;
+            head = airCos * head - airSin * w;
+            airV[k] = airC1[k] * (airV[k] + w2 - w) - airC2[k] * airQ[k] + airHit[k] * impulse;
+            airQ[k] += dt * airV[k];
+        }
+        const __m256 d = _mm256_set1_ps (head - before);
+        for (int i = 0; i < modes; i += 8) _mm256_store_ps (v + i, _mm256_fmadd_ps (_mm256_load_ps (volume + i), d, _mm256_load_ps (v + i)));
+    }
 
     // Shimmer: 速度の空間で、向き a_k と b_k の張る面を、板の揺れ S に比例した角度だけ回す。回転なのでエネルギーは変わらず、
     // モードの間で移るだけ。大きく揺れるほど速く混ざり、低い響きから高い響きへ広がる (薄い板の非線形の振動の、ごく粗い代わり)。
@@ -400,6 +471,15 @@ private:
 
     alignas (32) float q[kModes] {}, v[kModes] {}, c1[kModes] {}, c2[kModes] {}, omega2[kModes] {};
     alignas (32) float phs[kModes] {}, phc[kModes] {}, phcRaw[kModes] {}, php[kModes] {};
+    static constexpr int kAir = 8;              // 空気の柱のモードの数
+    static constexpr double kAirQ = 40;         // 基音の鋭さ
+    static constexpr double kAirGrip = 1;       // 皮と空気の結合の、空気の減衰に対する強さ
+    static constexpr double kAirLevel = 14;
+    static constexpr float kAirMask = 0.45f;    // Tube 100 % で、皮がじかに出す音を減らす割合
+    static constexpr double kAirHit = 0.9;     // 叩いた衝撃が、空気をじかに鳴らす強さ
+    static constexpr double kAirTilt = -0.3, kAirLoss = 0.4;  // 3・5・7… 倍の、音量と減衰の傾き
+    float airQ[kAir] {}, airV[kAir] {}, airOmega2[kAir] {}, airC1[kAir] {}, airC2[kAir] {}, airOut[kAir] {}, airHit[kAir] {}, airCos = 1, airSin = 0;
+    alignas (32) float volume[kModes] {};
     static constexpr int kMix = 5;
     static constexpr double kThin = 1500;           // Hz
     static constexpr float kShimmerRate = 4.8e10f;  // Shimmer 100 % で、揺れ 1 あたりの回す速さ (ラジアン/秒)
@@ -758,23 +838,25 @@ inline const std::array<PadPreset, kKitPads>& factoryKit()
         { "Thunder Sheet", 81, { .tune = 27, .material = 1, .decay = 4, .tone = 0.7f, .hardness = 0.5f, .position = 0.7f, .mass = 0.3f, .bend = 0, .wires = 0, .density = 1, .shimmer = 0.5f, .level = 1.58f, .pan = 0, .send = 1, .react = 0.8f } },
         { "Low Bell", 82, { .tune = 392, .material = 1, .decay = 6, .tone = 0.6f, .hardness = 0.7f, .position = 0.12f, .mass = 0.5f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.01f, .pan = -0.15f, .send = 1, .react = 0.5f } },
         { "Chime", 83, { .tune = 1175, .material = 1, .decay = 5, .tone = 0.8f, .hardness = 0.85f, .position = 0.2f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.17f, .pan = 0.25f, .send = 0.8f, .react = 0.2f } },
-        // 面 D: 音程のある棒 (D の短い五音音階)。ほかの面を叩いたときにも、ここが響く
-        { "Bar D3", 84, { .tune = 146.83f, .material = 0.6f, .decay = 3.2f, .tone = 0.35f, .hardness = 0.40f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.91f, .pan = -0.45f, .send = 1, .react = 0.4f } },
-        { "Bar F3", 85, { .tune = 174.61f, .material = 0.6f, .decay = 3.08f, .tone = 0.35f, .hardness = 0.43f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.94f, .pan = -0.39f, .send = 1, .react = 0.4f } },
-        { "Bar G3", 86, { .tune = 196, .material = 0.6f, .decay = 2.96f, .tone = 0.35f, .hardness = 0.45f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.97f, .pan = -0.33f, .send = 1, .react = 0.4f } },
-        { "Bar A3", 87, { .tune = 220, .material = 0.6f, .decay = 2.84f, .tone = 0.35f, .hardness = 0.48f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.99f, .pan = -0.27f, .send = 1, .react = 0.4f } },
-        { "Bar C4", 88, { .tune = 261.63f, .material = 0.6f, .decay = 2.72f, .tone = 0.35f, .hardness = 0.51f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.03f, .pan = -0.21f, .send = 1, .react = 0.4f } },
-        { "Bar D4", 89, { .tune = 293.66f, .material = 0.6f, .decay = 2.6f, .tone = 0.35f, .hardness = 0.53f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.07f, .pan = -0.15f, .send = 1, .react = 0.4f } },
-        { "Bar F4", 90, { .tune = 349.23f, .material = 0.6f, .decay = 2.48f, .tone = 0.35f, .hardness = 0.56f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.12f, .pan = -0.09f, .send = 1, .react = 0.4f } },
-        { "Bar G4", 91, { .tune = 392, .material = 0.6f, .decay = 2.36f, .tone = 0.35f, .hardness = 0.59f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.16f, .pan = -0.03f, .send = 1, .react = 0.4f } },
-        { "Bar A4", 92, { .tune = 440, .material = 0.6f, .decay = 2.24f, .tone = 0.35f, .hardness = 0.61f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.22f, .pan = 0.03f, .send = 1, .react = 0.4f } },
-        { "Bar C5", 93, { .tune = 523.25f, .material = 0.6f, .decay = 2.12f, .tone = 0.35f, .hardness = 0.64f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.31f, .pan = 0.09f, .send = 1, .react = 0.4f } },
-        { "Bar D5", 94, { .tune = 587.33f, .material = 0.6f, .decay = 2, .tone = 0.35f, .hardness = 0.67f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.37f, .pan = 0.15f, .send = 1, .react = 0.4f } },
-        { "Bar F5", 95, { .tune = 698.46f, .material = 0.6f, .decay = 1.88f, .tone = 0.35f, .hardness = 0.69f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.52f, .pan = 0.21f, .send = 1, .react = 0.4f } },
-        { "Bar G5", 96, { .tune = 783.99f, .material = 0.6f, .decay = 1.76f, .tone = 0.35f, .hardness = 0.72f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.62f, .pan = 0.27f, .send = 1, .react = 0.4f } },
-        { "Bar A5", 97, { .tune = 880, .material = 0.6f, .decay = 1.64f, .tone = 0.35f, .hardness = 0.75f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 1.73f, .pan = 0.33f, .send = 1, .react = 0.4f } },
-        { "Bar C6", 98, { .tune = 1046.5f, .material = 0.6f, .decay = 1.52f, .tone = 0.35f, .hardness = 0.77f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 2.00f, .pan = 0.39f, .send = 1, .react = 0.4f } },
-        { "Bar D6", 99, { .tune = 1174.66f, .material = 0.6f, .decay = 1.4f, .tone = 0.35f, .hardness = 0.80f, .position = 0.35f, .mass = 0.15f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 2.15f, .pan = 0.45f, .send = 1, .react = 0.4f } },
+        // 面 D: ゴングバス (22 インチの皮を 20 インチの胴に張った片面の太鼓) と、細長い片面の筒の太鼓。
+        // 筒の音程は、下が開いた筒の共鳴 f = c / 4(L + 0.61 r) から。Tube Tom は長さ 600〜280 mm の 8 本でほぼハ長調の 1 オクターブ、
+        // Long Tube は昔の低音用の 4 本 (810・733・667・607 mm)。ゴングバスの音程と、余韻や硬さは推定
+        { "Gong Bass", 84, { .tune = 50, .material = 0, .decay = 1.9f, .tone = 0.3f, .hardness = 0.5f, .position = 0.25f, .mass = 0.35f, .bend = 5, .wires = 0, .density = 0, .shimmer = 0, .level = 0.76f, .pan = 0, .send = 1, .react = 1 } },
+        { "Gong Bass High", 85, { .tune = 63, .material = 0, .decay = 1.6f, .tone = 0.32f, .hardness = 0.55f, .position = 0.25f, .mass = 0.35f, .bend = 4, .wires = 0, .density = 0, .shimmer = 0, .level = 0.80f, .pan = 0.1f, .send = 1, .react = 1 } },
+        { "Gong Bass Edge", 86, { .tune = 50, .material = 0, .decay = 1.7f, .tone = 0.45f, .hardness = 0.75f, .position = 0.72f, .mass = 0.35f, .bend = 3, .wires = 0, .density = 0, .shimmer = 0, .level = 0.77f, .pan = -0.1f, .send = 1, .react = 0.8f } },
+        { "Gong Bass Mallet", 87, { .tune = 50, .material = 0, .decay = 2.4f, .tone = 0.2f, .hardness = 0.18f, .position = 0.18f, .mass = 0.35f, .bend = 3, .wires = 0, .density = 0, .shimmer = 0, .level = 1.54f, .pan = 0, .send = 1, .react = 1 } },
+        { "Tube Tom 1", 88, { .tune = 132.6f, .material = 0, .decay = 0.85f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 0.64f, .pan = -0.5f, .send = 1, .react = 0.6f } },
+        { "Tube Tom 2", 89, { .tune = 147.2f, .material = 0, .decay = 0.8f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 0.70f, .pan = -0.36f, .send = 1, .react = 0.6f } },
+        { "Tube Tom 3", 90, { .tune = 165.4f, .material = 0, .decay = 0.76f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 0.77f, .pan = -0.21f, .send = 1, .react = 0.6f } },
+        { "Tube Tom 4", 91, { .tune = 175.2f, .material = 0, .decay = 0.71f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 0.81f, .pan = -0.07f, .send = 1, .react = 0.6f } },
+        { "Tube Tom 5", 92, { .tune = 196.5f, .material = 0, .decay = 0.67f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 0.88f, .pan = 0.07f, .send = 1, .react = 0.6f } },
+        { "Tube Tom 6", 93, { .tune = 220.2f, .material = 0, .decay = 0.62f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 0.96f, .pan = 0.21f, .send = 1, .react = 0.6f } },
+        { "Tube Tom 7", 94, { .tune = 246.8f, .material = 0, .decay = 0.58f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 1.05f, .pan = 0.36f, .send = 1, .react = 0.6f } },
+        { "Tube Tom 8", 95, { .tune = 262.6f, .material = 0, .decay = 0.53f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 1.10f, .pan = 0.5f, .send = 1, .react = 0.6f } },
+        { "Long Tube 1", 96, { .tune = 100.1f, .material = 0, .decay = 1.15f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.8f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 0.53f, .pan = -0.3f, .send = 1, .react = 0.7f } },
+        { "Long Tube 2", 97, { .tune = 110, .material = 0, .decay = 1.09f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.8f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 0.57f, .pan = -0.1f, .send = 1, .react = 0.7f } },
+        { "Long Tube 3", 98, { .tune = 120.2f, .material = 0, .decay = 1.03f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.8f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 0.62f, .pan = 0.1f, .send = 1, .react = 0.7f } },
+        { "Long Tube 4", 99, { .tune = 131.2f, .material = 0, .decay = 0.97f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.8f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 0.66f, .pan = 0.3f, .send = 1, .react = 0.7f } },
     } };
     return k;
 }
