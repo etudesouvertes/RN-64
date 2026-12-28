@@ -11,13 +11,14 @@ struct PadParamDef
     float lo, hi, centre;  // centre: つまみの真ん中の値
     const char* unit;
 };
-const std::array<PadParamDef, 12>& padParamDefs();
+constexpr size_t kPadKnobs = 13;
+const std::array<PadParamDef, kPadKnobs>& padParamDefs();  // 画面に並べる順
 juce::String padParamId (int pad, const char* id);
 
 class RN64Processor : public juce::AudioProcessor
 {
 public:
-    static constexpr int kPads = rn64::kProtoPads;  // 試作は 3。音源は 64 まで動く
+    static constexpr int kPads = rn64::kKitPads;  // 音源は 64 まで動く
 
     RN64Processor();
 
@@ -37,7 +38,7 @@ public:
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return "Prototype Kit"; }
+    const juce::String getProgramName (int) override { return "Factory Kit"; }
     void changeProgramName (int, const juce::String&) override {}
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
@@ -50,9 +51,10 @@ public:
 
 private:
     void pushParams();
+    void strike (int pad, float velocity);
 
     rn64::Engine engine { kPads };
-    std::array<std::array<std::atomic<float>*, 12>, kPads> raw {};
+    std::array<std::array<std::atomic<float>*, kPadKnobs>, kPads> raw {};
     std::array<std::atomic<float>*, kPads> rawMute {};
     std::atomic<float>* rawCoupling = nullptr;
     std::atomic<float>* rawReact = nullptr;

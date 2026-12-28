@@ -20,8 +20,8 @@ static void loadKit (Engine& e, int pads)
 {
     for (int p = 0; p < pads; ++p)
     {
-        auto pp = protoKit()[(size_t) (p % kProtoPads)].p;
-        pp.tune *= 1.0f + 0.13f * (float) (p / kProtoPads);
+        auto pp = factoryKit()[(size_t) (p % kKitPads)].p;
+        pp.tune *= 1.0f + 0.07f * (float) (p / kKitPads);
         e.setPad (p, pp);
     }
 }
@@ -93,14 +93,14 @@ int main (int argc, char** argv)
 {
     std::vector<Check> checks;
 
-    for (int p = 0; p < kProtoPads; ++p)
-        checks.push_back ({ std::string ("level ") + protoKit()[(size_t) p].name, [p] (std::string& d)
+    for (int p = 0; p < kKitPads; ++p)
+        checks.push_back ({ std::string ("level ") + factoryKit()[(size_t) p].name, [p] (std::string& d)
         {
-            Engine e (3); loadKit (e, 3); e.prepare (48000);
+            Engine e (kKitPads); loadKit (e, kKitPads); e.prepare (48000);
             auto x = play (e, { { 0, p, 1.0f } }, 6, 48000);
             const double pk = peak (x, 0, x.size()), end = rms (x, x.size() - 4800, x.size());
             d = text ("peak %.1f dB, end %.0f dB", db (pk), db (end));
-            return pk > 0.05 && pk < 1.0 && end < 0.01;
+            return pk > 0.1 && pk < 0.6 && end < 0.01;
         } });
 
     // 無作為のキットを最大の結合で乱打し、手を止めたあと必ず減ること
@@ -149,23 +149,24 @@ int main (int argc, char** argv)
 
     checks.push_back ({ "coupling 0 keeps pads silent", [] (std::string& d)
     {
-        Engine e (3); loadKit (e, 3); e.prepare (48000);
+        Engine e (kKitPads); loadKit (e, kKitPads); e.prepare (48000);
         play (e, { { 0, 0, 1.0f } }, 0.5, 48000);
-        const double a = e.pad (1).energy() + e.pad (2).energy();
+        double a = 0;
+        for (int p = 1; p < kKitPads; ++p) a += e.pad (p).energy();
         d = text ("others' energy %g", a);
         return a == 0;
     } });
 
-    for (int src = 0; src < 3; ++src)
-        checks.push_back ({ std::string ("resonance from ") + protoKit()[(size_t) src].name, [src] (std::string& d)
+    for (int src : { (int) kit::Kick, (int) kit::Snare, (int) kit::LowTom, (int) kit::HighTom, (int) kit::Metal })
+        checks.push_back ({ std::string ("resonance from ") + factoryKit()[(size_t) src].name, [src] (std::string& d)
         {
             // ほかのパッドだけの音を、叩いたパッドの音量を 0 にして測る
             double own = 0; std::string s;
             bool ok = true; double last = 0;
             for (float c : { 0.0f, 0.25f, 0.5f, 1.0f })
             {
-                Engine e (3); loadKit (e, 3); e.setCoupling (c);
-                if (c > 0) { auto pp = protoKit()[(size_t) src].p; pp.level = 0; e.setPad (src, pp); }
+                Engine e (kKitPads); loadKit (e, kKitPads); e.setCoupling (c);
+                if (c > 0) { auto pp = factoryKit()[(size_t) src].p; pp.level = 0; e.setPad (src, pp); }
                 e.prepare (48000);
                 auto x = play (e, { { 0, src, 1.0f } }, 1, 48000);
                 const double r = rms (x, 0, 24000);
@@ -176,22 +177,44 @@ int main (int argc, char** argv)
             return ok && last > own * 0.18;  // 100 % で -15 dB より大きく
         } });
 
-    checks.push_back ({ "pitch with coupling", [] (std::string& d)
-    {
-        double worst = 0; std::string s;
-        for (int p = 0; p < 3; ++p)
+    for (int p = 0; p < kKitPads; ++p)
+        checks.push_back ({ std::string ("pitch ") + factoryKit()[(size_t) p].name, [p] (std::string& d)
+        {
+            // このパッドの音だけを聴く。響き線と Bend は、音程を測る邪魔になるので切る
+            double shift[3] {}; int i = 0;
             for (float c : { 0.0f, 0.5f, 1.0f })
             {
-                Engine e (3); loadKit (e, 3);
-                auto pp = protoKit()[(size_t) p].p; pp.bend = 0; pp.wires = 0; pp.decay = 3; e.setPad (p, pp);
+                Engine e (kKitPads); loadKit (e, kKitPads);
+                for (int o = 0; o < kKitPads; ++o)
+                {
+                    auto pp = factoryKit()[(size_t) o].p;
+                    if (o == p) { pp.bend = 0; pp.wires = 0; pp.decay = std::max (pp.decay, 1.0f); } else pp.level = 0;
+                    e.setPad (o, pp);
+                }
                 e.setCoupling (c); e.prepare (48000);
-                auto x = play (e, { { 0, p, 0.8f } }, 1.2, 48000);
-                const double f = findFreq (x, 9600, 38400, pp.tune, 0.12, 48000), cents = 1200 * std::log2 (f / pp.tune);
-                s += text ("%.0f ", cents);
-                worst = std::max (worst, std::abs (cents));
+                auto x = play (e, { { 0, p, 0.8f } }, 0.7, 48000);
+                shift[i++] = 1200 * std::log2 (findFreq (x, 4800, 28800, factoryKit()[(size_t) p].p.tune, 0.1, 48000) / factoryKit()[(size_t) p].p.tune);
             }
-        d = "cents: " + s;
-        return worst < 50;
+            d = text ("cents at Resonance 0/50/100%%: %+.0f %+.0f %+.0f", shift[0], shift[1], shift[2]);
+            return std::abs (shift[0]) < 5 && std::abs (shift[1]) < 10 && std::abs (shift[2]) < 50;
+        } });
+
+    // ハイハットを刻んでも結合が開きっぱなしにならないこと
+    checks.push_back ({ "hats leave the coupling closed", [] (std::string& d)
+    {
+        double e2[2];
+        for (int k = 0; k < 2; ++k)
+        {
+            Engine e (kKitPads); loadKit (e, kKitPads);
+            auto hat = factoryKit()[kit::ClosedHat].p; hat.react = (float) k; e.setPad (kit::ClosedHat, hat);
+            e.setCoupling (0.5f); e.setReact (1); e.prepare (48000);
+            std::vector<Hit> h { { 0, kit::Metal, 1 } };
+            for (int i = 0; i < 8; ++i) h.push_back ({ 0.25 + i * 0.125, kit::ClosedHat, 0.8f });
+            play (e, h, 1.3, 48000);
+            e2[k] = e.pad (kit::Snare).energy() + e.pad (kit::LowTom).energy() + e.pad (kit::MidTom).energy();
+        }
+        d = text ("drums moved by the metal under hats: %.0f dB lower than if hats opened it", 10 * std::log10 (e2[1] / e2[0]));
+        return e2[1] > 10 * e2[0];
     } });
 
     // キックが、鳴っている金属の響きをどれだけ作り変えるか: 一緒に鳴らした音と「別々に鳴らした音の和」との差を、金属の余韻と比べる
@@ -201,10 +224,10 @@ int main (int argc, char** argv)
         for (float react : { 0.0f, 0.5f, 1.0f })
         {
             auto go = [react] (std::vector<Hit> h) {
-                Engine e (3); loadKit (e, 3); e.setCoupling (0.5f); e.setReact (react); e.prepare (48000);
+                Engine e (kKitPads); loadKit (e, kKitPads); e.setCoupling (0.5f); e.setReact (react); e.prepare (48000);
                 return play (e, h, 1.2, 48000); };
-            auto diff = go ({ { 0, 2, 1 }, { 0.3, 0, 1 } });
-            const auto metal = go ({ { 0, 2, 1 } }), kick = go ({ { 0.3, 0, 1 } });
+            auto diff = go ({ { 0, kit::Metal, 1 }, { 0.3, 0, 1 } });
+            const auto metal = go ({ { 0, kit::Metal, 1 } }), kick = go ({ { 0.3, 0, 1 } });
             for (size_t i = 0; i < diff.size(); ++i) diff[i] -= metal[i] + kick[i];
             const double r = db (rms (diff, 14400, 57600) / rms (metal, 14400, 57600));
             (react == 0 ? at0 : at100) = r;
@@ -216,9 +239,10 @@ int main (int argc, char** argv)
 
     checks.push_back ({ "React needs Resonance", [] (std::string& d)
     {
-        Engine e (3); loadKit (e, 3); e.setReact (1); e.prepare (48000);
+        Engine e (kKitPads); loadKit (e, kKitPads); e.setReact (1); e.prepare (48000);
         play (e, { { 0, 0, 1.0f } }, 0.5, 48000);
-        const double a = e.pad (1).energy() + e.pad (2).energy();
+        double a = 0;
+        for (int p = 1; p < kKitPads; ++p) a += e.pad (p).energy();
         d = text ("others' energy at Resonance 0: %g", a);
         return a == 0;
     } });
@@ -234,7 +258,7 @@ int main (int argc, char** argv)
     for (size_t i = 0; i < checks.size(); ++i) { std::printf ("%-32s %-72s %s\n", checks[i].name.c_str(), det[i].c_str(), pass[i] ? "ok" : "FAIL"); ok &= pass[i] != 0; }
 
     // 速度は、ほかの検査が終わってから 1 スレッドで測る
-    for (int n : { 3, 16, 64 })
+    for (int n : { 16, 64 })
     {
         Engine e (n); loadKit (e, n); e.setCoupling (0.5f); e.prepare (48000);
         std::vector<float> L (256), R (256);
@@ -249,59 +273,47 @@ int main (int argc, char** argv)
     if (argc > 1)
     {
         const std::string dir = argv[1];
-        std::vector<Hit> beat;
-        for (int bar = 0; bar < 2; ++bar)
+        auto write = [&] (const std::string& name, int resonance, int react, const std::vector<Hit>& h, double secs)
         {
-            const double b = bar * 2.0;  // 120 BPM
-            for (auto h : std::initializer_list<Hit> { { 0, 0, 1 }, { 0.5, 1, 0.9f }, { 0.75, 0, 0.7f }, { 1.0, 2, 0.5f }, { 1.25, 0, 0.9f }, { 1.5, 1, 1 }, { 1.875, 1, 0.35f } })
-                beat.push_back ({ b + h.t, h.pad, h.vel });
-        }
-        beat.push_back ({ 4.0, 0, 1 });
-        for (int c : { 0, 25, 50, 100 })
-        {
-            Engine e (3); loadKit (e, 3); e.setCoupling ((float) c / 100); e.prepare (48000);
-            std::vector<float> R;
-            auto L = play (e, beat, 7, 48000, &R);
-            std::printf ("beat coupling %3d%%: peak %.1f dB\n", c, db (std::max (peak (L, 0, L.size()), peak (R, 0, R.size()))));
-            writeWav (dir + text ("/beat_coupling_%03d.wav", c), L, R, 48000);
-        }
-    }
-    if (argc > 1)
-    {
-        const std::string dir = argv[1];
-        auto write = [&] (const std::string& name, int resonance, int react, bool muteKick, const std::vector<Hit>& h, double secs)
-        {
-            Engine e (3); loadKit (e, 3);
-            if (muteKick) { auto pp = protoKit()[0].p; pp.level = 0; e.setPad (0, pp); }
+            Engine e (kKitPads); loadKit (e, kKitPads);
             e.setCoupling ((float) resonance / 100); e.setReact ((float) react / 100); e.prepare (48000);
             std::vector<float> R;
             auto L = play (e, h, secs, 48000, &R);
             std::printf ("%-28s peak %.1f dB\n", name.c_str(), db (std::max (peak (L, 0, L.size()), peak (R, 0, R.size()))));
             writeWav (dir + "/" + name + ".wav", L, R, 48000);
         };
-        // キックだけのリズム
-        std::vector<Hit> kicks, metalKicks, groove;
-        for (int bar = 0; bar < 2; ++bar)
-            for (auto h : std::initializer_list<Hit> { { 0, 0, 1 }, { 0.375, 0, 0.6f }, { 0.75, 0, 0.8f }, { 1.25, 0, 1 }, { 1.5, 0, 0.5f } })
-                kicks.push_back ({ bar * 2.0 + h.t, h.pad, h.vel });
-        // 小節の頭で金属を鳴らし、その響きの中でキックを打つ。後半はキックの位置だけを変える
+        // 1 音ずつ
+        std::vector<Hit> each;
+        for (int p = 0; p < kKitPads; ++p) each.push_back ({ p * 0.8, p, 0.9f });
+        write ("kit_each_pad", 0, 0, each, 16);
+
+        // 4 小節 (110 BPM): 前半は刻み、後半はタムと金属
+        std::vector<Hit> groove;
+        const double st = 60.0 / 110 / 4;
+        auto line = [&] (int bar, int pad, const char* steps) { for (int i = 0; i < 16; ++i) if (steps[i] != '.') groove.push_back ({ (bar * 16 + i) * st, pad, (float) (steps[i] - '0') / 9 }); };
         for (int bar = 0; bar < 4; ++bar)
         {
-            const double b = bar * 2.0;
-            metalKicks.push_back ({ b, 2, 1 });
-            for (double t : bar < 2 ? std::vector<double> { 0.5, 1.0, 1.5 } : std::vector<double> { 0.375, 0.75, 1.125, 1.625 }) metalKicks.push_back ({ b + t, 0, 1 });
-            for (auto h : std::initializer_list<Hit> { { 0, 0, 1 }, { 0.25, 2, 0.8f }, { 0.5, 1, 0.9f }, { 0.75, 2, 0.6f }, { 0.875, 0, 0.8f }, { 1.25, 0, 0.9f }, { 1.375, 2, 0.7f }, { 1.5, 1, 1 }, { 1.875, 1, 0.35f } })
-                groove.push_back ({ b + h.t, h.pad, h.vel });
+            line (bar, kit::Kick, bar % 2 ? "9..5..8...9....." : "9.....8...9..6..");
+            line (bar, kit::Snare, "....9..3.2..9...");
+            line (bar, kit::ClosedHat, bar < 2 ? "6.4.6.4.6.4.6..." : "6...6...6...6...");
+            line (bar, kit::OpenHat, bar < 2 ? "..............6." : "................");
+            if (bar == 0) line (bar, kit::Crash, "7...............");
+            if (bar >= 2)
+            {
+                line (bar, kit::Metal, "..7.......6.....");
+                line (bar, kit::Block, ".....5.....6....");
+                line (bar, kit::Bell, bar == 2 ? "........5......." : "................");
+            }
+            if (bar == 3) { line (bar, kit::HighTom, "........87......"); line (bar, kit::MidTom, "..........78...."); line (bar, kit::LowTom, "............87.."); line (bar, kit::FloorTom, "..............99"); }
         }
-        write ("kick_only_000", 0, 0, false, kicks, 5.5);
-        write ("kick_only_050", 50, 0, false, kicks, 5.5);
-        write ("kick_only_100", 100, 0, false, kicks, 5.5);
-        write ("kick_only_100_kick_muted", 100, 0, true, kicks, 5.5);
-        for (int react : { 0, 50, 100 })
-        {
-            write (text ("react_%03d_metal_and_kicks", react), 50, react, false, metalKicks, 10);
-            write (text ("react_%03d_groove", react), 50, react, false, groove, 10);
-        }
+        groove.push_back ({ 64 * st, kit::Kick, 1 });
+        groove.push_back ({ 64 * st, kit::Crash, 0.8f });
+        std::stable_sort (groove.begin(), groove.end(), [] (const Hit& a, const Hit& b) { return a.t < b.t; });
+        const double secs = 64 * st + 3;
+        write ("groove_res000", 0, 0, groove, secs);
+        write ("groove_res050_react000", 50, 0, groove, secs);
+        write ("groove_res050_react050", 50, 50, groove, secs);
+        write ("groove_res050_react100", 50, 100, groove, secs);
     }
     std::printf ("%s\n", ok ? "all ok" : "FAILED");
     return ok ? 0 : 1;

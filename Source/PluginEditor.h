@@ -1,7 +1,7 @@
 #pragma once
 #include "PluginProcessor.h"
 
-// 試作の画面: パッドを横に並べ、下にそれぞれのつまみ。右の欄に全体のつまみ
+// 画面: 左に 4×4 のパッド (左下が MIDI 36)、中央に選んでいるパッドのつまみ、右に全体のつまみ
 class RN64Editor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -9,7 +9,7 @@ public:
     ~RN64Editor() override;
     void paint (juce::Graphics&) override;
     void resized() override;
-    bool keyPressed (const juce::KeyPress&) override;  // Z・X・C で叩く
+    bool keyPressed (const juce::KeyPress&) override;  // 1〜4・Q〜R・A〜F・Z〜V の 4 段で叩く
 
 private:
     struct Look : juce::LookAndFeel_V4
@@ -19,14 +19,15 @@ private:
     };
     struct PadView : juce::Component
     {
-        PadView (RN64Processor&, int);
+        PadView (RN64Editor&, int);
         void resized() override;
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
+        RN64Editor& editor;
         RN64Processor& proc;
         int index;
         float glow = 0;
-        juce::TextButton mute { "Mute" };
+        juce::TextButton mute { "M" };
         juce::AudioProcessorValueTreeState::ButtonAttachment muteAttachment;
     };
     struct Knob
@@ -35,13 +36,17 @@ private:
         juce::Label label;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
-    Knob& addKnob (const juce::String& id, const juce::String& name);
+    void setUpKnob (Knob&, const juce::String& name);
+    void attach (Knob&, const juce::String& id);
+    void selectPad (int);
     void timerCallback() override;
 
     RN64Processor& proc;
     Look look;
     std::vector<std::unique_ptr<PadView>> pads;
-    std::vector<std::unique_ptr<Knob>> knobs;  // 先頭の 3 つが全体、残りはパッドごとに 12 個
+    std::array<Knob, 3> global;               // Resonance・React・Output
+    std::array<Knob, kPadKnobs> padKnobs;     // 選んでいるパッドのつまみ。選び直すと、つなぎ先のパラメーターを替える
+    int selected = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RN64Editor)
 };

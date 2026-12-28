@@ -2,6 +2,8 @@
 #include "PluginProcessor.h"
 #include <cstdio>
 
+namespace kit = rn64::kit;
+
 static bool report (const char* name, bool ok) { std::printf ("%-44s %s\n", name, ok ? "ok" : "FAIL"); return ok; }
 
 int main (int argc, char** argv)
@@ -22,7 +24,7 @@ int main (int argc, char** argv)
     a.processBlock (buf, hit);
     ok &= report ("note 36 starts at its sample", buf.getMagnitude (0, 300) == 0 && buf.getMagnitude (300, 212) > 0);
     for (int i = 0; i < 20; ++i) a.processBlock (buf, none);
-    ok &= report ("kick moves snare and metal", a.motion[1] > 1e-4f && a.motion[2] > 1e-4f);
+    ok &= report ("kick moves snare and metal", a.motion[kit::Snare] > 1e-4f && a.motion[kit::Metal] > 1e-4f);
 
     juce::MidiBuffer off;
     off.addEvent (juce::MidiMessage::allSoundOff (1), 0);
@@ -46,7 +48,23 @@ int main (int argc, char** argv)
     for (int i = 0; i < 20; ++i) { a.processBlock (buf, none); without = juce::jmax (without, buf.getMagnitude (0, 512)); }
     ok &= report ("muted kick leaves only the resonance", with > 0.01f && without == 0);
 
-    a.apvts.getParameter ("p02_tune")->setValueNotifyingHost (0.7f);
+    // 閉じたハイハットが、開いたハイハットを止める。共鳴は切っておく (このときは 0 %)
+    auto openHatAfter = [&] (int second)
+    {
+        a.processBlock (buf, off);
+        juce::MidiBuffer m;
+        m.addEvent (juce::MidiMessage::noteOn (10, 46, 1.0f), 0);
+        a.processBlock (buf, m);
+        for (int i = 0; i < 5; ++i) a.processBlock (buf, none);
+        m.clear();
+        m.addEvent (juce::MidiMessage::noteOn (10, second, 1.0f), 0);
+        a.processBlock (buf, m);
+        for (int i = 0; i < 15; ++i) a.processBlock (buf, none);
+        return a.motion[kit::OpenHat].load();
+    };
+    ok &= report ("closed hat chokes the open hat", openHatAfter (42) < 0.01f * openHatAfter (38));
+
+    a.apvts.getParameter ("p03_tune")->setValueNotifyingHost (0.7f);
     a.apvts.getParameter ("coupling")->setValueNotifyingHost (0.9f);
     juce::MemoryBlock state;
     a.getStateInformation (state);

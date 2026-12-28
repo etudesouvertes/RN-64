@@ -3,19 +3,20 @@
 
 using rn64::PadParams;
 
-const std::array<PadParamDef, 12>& padParamDefs()
+const std::array<PadParamDef, kPadKnobs>& padParamDefs()
 {
-    static const std::array<PadParamDef, 12> defs { {
+    static const std::array<PadParamDef, kPadKnobs> defs { {
         { "tune",     "Tune",     &PadParams::tune,     25.0f, 2000.0f, 200.0f, "Hz" },
         { "material", "Material", &PadParams::material, 0.0f,  1.0f,    0.5f,   "%" },
-        { "mass",     "Mass",     &PadParams::mass,     0.1f,  10.0f,   1.0f,   "x" },
         { "decay",    "Decay",    &PadParams::decay,    0.05f, 8.0f,    1.0f,   "s" },
         { "tone",     "Tone",     &PadParams::tone,     0.0f,  1.0f,    0.5f,   "%" },
-        { "bend",     "Bend",     &PadParams::bend,     0.0f,  24.0f,   8.0f,   "st" },
         { "hardness", "Hardness", &PadParams::hardness, 0.0f,  1.0f,    0.5f,   "%" },
         { "position", "Position", &PadParams::position, 0.0f,  1.0f,    0.5f,   "%" },
+        { "bend",     "Bend",     &PadParams::bend,     0.0f,  24.0f,   8.0f,   "st" },
         { "wires",    "Wires",    &PadParams::wires,    0.0f,  1.0f,    0.5f,   "%" },
         { "send",     "Send",     &PadParams::send,     0.0f,  1.0f,    0.5f,   "%" },
+        { "mass",     "Mass",     &PadParams::mass,     0.1f,  10.0f,   1.0f,   "x" },
+        { "react",    "React",    &PadParams::react,    0.0f,  1.0f,    0.5f,   "%" },
         { "level",    "Level",    &PadParams::level,    0.0f,  4.0f,    1.0f,   "x" },
         { "pan",      "Pan",      &PadParams::pan,      -1.0f, 1.0f,    0.0f,   "pan" },
     } };
@@ -57,11 +58,11 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     layout.add (makeParam ("coupling", "Resonance", 0, 1, 0.5f, 0.5f, "%"));
-    layout.add (makeParam ("react", "React", 0, 1, 0.5f, 0, "%"));
+    layout.add (makeParam ("react", "React", 0, 1, 0.5f, 0.5f, "%"));
     layout.add (makeParam ("output", "Output", 0, 2, 1, 0.8f, "x"));
     for (int p = 0; p < RN64Processor::kPads; ++p)
     {
-        const auto& kit = rn64::protoKit()[(size_t) p];
+        const auto& kit = rn64::factoryKit()[(size_t) p];
         auto group = std::make_unique<juce::AudioProcessorParameterGroup> ("pad" + juce::String (p + 1), kit.name, " | ");
         for (auto& d : padParamDefs())
             group->addChild (makeParam (padParamId (p, d.id), juce::String (kit.name) + " " + d.name, d.lo, d.hi, d.centre, kit.p.*d.field, d.unit));
@@ -81,7 +82,7 @@ RN64Processor::RN64Processor()
     rawOutput = apvts.getRawParameterValue ("output");
     for (int p = 0; p < kPads; ++p)
     {
-        for (size_t i = 0; i < 12; ++i) raw[(size_t) p][i] = apvts.getRawParameterValue (padParamId (p, padParamDefs()[i].id));
+        for (size_t i = 0; i < kPadKnobs; ++i) raw[(size_t) p][i] = apvts.getRawParameterValue (padParamId (p, padParamDefs()[i].id));
         rawMute[(size_t) p] = apvts.getRawParameterValue (padParamId (p, "mute"));
         uiStrike[(size_t) p] = -1.0f;
     }
@@ -100,7 +101,7 @@ void RN64Processor::pushParams()
     for (int p = 0; p < kPads; ++p)
     {
         PadParams pp;
-        for (size_t i = 0; i < 12; ++i) pp.*padParamDefs()[i].field = raw[(size_t) p][i]->load();
+        for (size_t i = 0; i < kPadKnobs; ++i) pp.*padParamDefs()[i].field = raw[(size_t) p][i]->load();
         if (rawMute[(size_t) p]->load() > 0.5f) pp.level = 0;
         engine.setPad (p, pp);
     }
@@ -114,13 +115,19 @@ void RN64Processor::prepareToPlay (double sampleRate, int)
     engine.prepare (sampleRate);
 }
 
+void RN64Processor::strike (int pad, float velocity)
+{
+    engine.choke (rn64::factoryKit()[(size_t) pad].chokes);  // 閉じたハイハットが、開いたハイハットを止める
+    engine.strike (pad, velocity);
+}
+
 void RN64Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
     pushParams();
     for (int p = 0; p < kPads; ++p)
-        if (const float v = uiStrike[(size_t) p].exchange (-1.0f); v > 0) engine.strike (p, v);
+        if (const float v = uiStrike[(size_t) p].exchange (-1.0f); v > 0) strike (p, v);
 
     const int n = buffer.getNumSamples();
     auto* L = buffer.getWritePointer (0);
@@ -135,7 +142,7 @@ void RN64Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         if (m.isNoteOn())
         {
             for (int p = 0; p < kPads; ++p)
-                if (rn64::protoKit()[(size_t) p].note == m.getNoteNumber()) engine.strike (p, m.getFloatVelocity());
+                if (rn64::factoryKit()[(size_t) p].note == m.getNoteNumber()) strike (p, m.getFloatVelocity());
         }
         else if (m.isAllSoundOff()) engine.reset();
     }

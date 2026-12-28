@@ -3,8 +3,9 @@
 namespace
 {
 const juce::Colour kBack (0xff17191c), kPanel (0xff202327), kLine (0xff363b41), kInk (0xffe6e8ea), kDim (0xff9aa3ab), kGlow (0xffff9f45);
-constexpr int kPadW = 252, kSideW = 150, kHead = 44, kPadH = 150, kKnobH = 92, kGap = 10;
-constexpr const char* kKeys = "ZXC";
+constexpr int kPadW = 116, kPadH = 92, kKnobW = 88, kKnobH = 92, kSideW = 140, kHead = 44, kGap = 8, kMargin = 12;
+constexpr int kPanelX = kMargin + 4 * (kPadW + kGap) + 8, kPanelW = 4 * kKnobW + 16, kSideX = kPanelX + kPanelW + 8;
+constexpr const char* kKeys = "ZXCVASDFQWER1234";  // パッドの番号の順 (左下から)
 }
 
 RN64Editor::Look::Look()
@@ -46,68 +47,78 @@ static juce::TextButton& prepareMute (juce::TextButton& b)
     return b;
 }
 
-RN64Editor::PadView::PadView (RN64Processor& pr, int i)
-    : proc (pr), index (i), muteAttachment (pr.apvts, padParamId (i, "mute"), prepareMute (mute))
+RN64Editor::PadView::PadView (RN64Editor& e, int i)
+    : editor (e), proc (e.proc), index (i), muteAttachment (proc.apvts, padParamId (i, "mute"), prepareMute (mute))
 {
     addAndMakeVisible (mute);
 }
 
-void RN64Editor::PadView::resized() { mute.setBounds (getWidth() - 60, 8, 52, 22); }
+void RN64Editor::PadView::resized() { mute.setBounds (getWidth() - 34, 6, 28, 20); }
 
 void RN64Editor::PadView::paint (juce::Graphics& g)
 {
-    auto r = getLocalBounds().toFloat().reduced (1);
+    auto r = getLocalBounds().toFloat().reduced (1.5f);
     g.setColour (kPanel.interpolatedWith (kGlow, glow * 0.85f));
-    g.fillRoundedRectangle (r, 8);
-    g.setColour (kLine.interpolatedWith (kGlow, glow));
-    g.drawRoundedRectangle (r, 8, 1.5f);
-    const auto& kit = rn64::protoKit()[(size_t) index];
+    g.fillRoundedRectangle (r, 7);
+    const bool chosen = editor.selected == index;
+    g.setColour (chosen ? kInk : kLine.interpolatedWith (kGlow, glow));
+    g.drawRoundedRectangle (r, 7, chosen ? 2.5f : 1.2f);
+    const auto& kit = rn64::factoryKit()[(size_t) index];
     g.setColour (kInk);
-    g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-    g.drawText (kit.name, getLocalBounds().withTrimmedBottom (18), juce::Justification::centred);
+    g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+    g.drawText (kit.name, getLocalBounds().withTrimmedTop (6), juce::Justification::centred);
     g.setColour (kInk.withAlpha (0.65f));
-    g.setFont (juce::FontOptions (13.0f));
-    g.drawText ("Key " + juce::String::charToString ((juce::juce_wchar) kKeys[index]) + "   MIDI " + juce::String (kit.note),
-                getLocalBounds().withTrimmedTop (getHeight() / 2 + 12).withHeight (20), juce::Justification::centred);
+    g.setFont (juce::FontOptions (12.0f));
+    g.drawText (juce::String::charToString ((juce::juce_wchar) kKeys[index]) + "  /  " + juce::String (kit.note),
+                getLocalBounds().removeFromBottom (24), juce::Justification::centredTop);
 }
 
-// 下の方を押すほど強い
+// 下の方を押すほど強い。右クリックは、叩かずに選ぶだけ
 void RN64Editor::PadView::mouseDown (const juce::MouseEvent& e)
 {
-    proc.strikeFromUI (index, juce::jlimit (0.1f, 1.0f, (float) e.y / (float) getHeight() * 1.1f));
+    editor.selectPad (index);
+    if (! e.mods.isPopupMenu()) proc.strikeFromUI (index, juce::jlimit (0.1f, 1.0f, (float) e.y / (float) getHeight() * 1.1f));
 }
 
 RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
 {
     setLookAndFeel (&look);
-    addKnob ("coupling", "Resonance");
-    addKnob ("react", "React");
-    addKnob ("output", "Output");
-    for (int i = 0; i < RN64Processor::kPads; ++i)
-    {
-        addAndMakeVisible (*pads.emplace_back (std::make_unique<PadView> (p, i)));
-        for (auto& d : padParamDefs()) addKnob (padParamId (i, d.id), d.name);
-    }
+    const std::array<std::pair<const char*, const char*>, 3> names { { { "coupling", "Resonance" }, { "react", "React" }, { "output", "Output" } } };
+    for (size_t i = 0; i < 3; ++i) { setUpKnob (global[i], names[i].second); attach (global[i], names[i].first); }
+    for (size_t i = 0; i < kPadKnobs; ++i) setUpKnob (padKnobs[i], padParamDefs()[i].name);
+    for (int i = 0; i < RN64Processor::kPads; ++i) addAndMakeVisible (*pads.emplace_back (std::make_unique<PadView> (*this, i)));
+    selectPad (0);
     setWantsKeyboardFocus (true);
-    setSize (kGap + RN64Processor::kPads * (kPadW + kGap) + kSideW + kGap, kHead + kPadH + 4 * kKnobH + 3 * kGap);
+    setSize (kSideX + kSideW + kMargin, kHead + 4 * (kPadH + kGap) + kMargin - kGap + 36);
     startTimerHz (40);
 }
 
 RN64Editor::~RN64Editor() { setLookAndFeel (nullptr); }
 
-RN64Editor::Knob& RN64Editor::addKnob (const juce::String& id, const juce::String& name)
+void RN64Editor::setUpKnob (Knob& k, const juce::String& name)
 {
-    auto& k = *knobs.emplace_back (std::make_unique<Knob>());
-    k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 78, 17);
+    k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 74, 17);
     k.slider.setWantsKeyboardFocus (false);
     k.label.setText (name, juce::dontSendNotification);
     k.label.setJustificationType (juce::Justification::centred);
     k.label.setFont (juce::FontOptions (13.0f));
     addAndMakeVisible (k.slider);
     addAndMakeVisible (k.label);
+}
+
+void RN64Editor::attach (Knob& k, const juce::String& id)
+{
+    k.attachment.reset();  // 前のパラメーターを放してから、つなぎ替える
     k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, id, k.slider);
     if (auto* prm = proc.apvts.getParameter (id)) k.slider.setDoubleClickReturnValue (true, prm->convertFrom0to1 (prm->getDefaultValue()));
-    return k;
+}
+
+void RN64Editor::selectPad (int pad)
+{
+    if (pad == selected) return;
+    selected = pad;
+    for (size_t i = 0; i < kPadKnobs; ++i) attach (padKnobs[i], padParamId (pad, padParamDefs()[i].id));
+    repaint();
 }
 
 void RN64Editor::timerCallback()
@@ -124,8 +135,9 @@ void RN64Editor::timerCallback()
 bool RN64Editor::keyPressed (const juce::KeyPress& key)
 {
     const auto c = juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) key.getKeyCode());
+    if (key.getModifiers().isAnyModifierKeyDown()) return false;
     for (int i = 0; i < RN64Processor::kPads; ++i)
-        if (c == (juce::juce_wchar) kKeys[i] && ! key.getModifiers().isAnyModifierKeyDown()) { proc.strikeFromUI (i, 0.85f); return true; }
+        if (c == (juce::juce_wchar) kKeys[i]) { proc.strikeFromUI (i, 0.85f); return true; }
     return false;
 }
 
@@ -134,28 +146,28 @@ void RN64Editor::paint (juce::Graphics& g)
     g.fillAll (kBack);
     g.setColour (kInk);
     g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-    g.drawText ("RN-64", kGap + 4, 0, 100, kHead, juce::Justification::centredLeft);
+    g.drawText ("RN-64", kMargin, 0, 100, kHead, juce::Justification::centredLeft);
+    g.drawText (rn64::factoryKit()[(size_t) selected].name, kPanelX + 12, 0, 240, kHead, juce::Justification::centredLeft);
     g.setColour (kDim);
     g.setFont (juce::FontOptions (13.0f));
-    g.drawText ("Etudes ouvertes - prototype", 100, 2, 300, kHead, juce::Justification::centredLeft);
+    g.drawText ("Etudes ouvertes - prototype", kMargin + 88, 2, 300, kHead, juce::Justification::centredLeft);
+    g.setColour (kPanel);
+    g.fillRoundedRectangle (juce::Rectangle<int> (kPanelX, kHead, kPanelW, getHeight() - kHead - kMargin).toFloat(), 7);
 }
 
 void RN64Editor::resized()
 {
-    auto place = [this] (size_t i, juce::Rectangle<int> r)
+    auto place = [] (Knob& k, juce::Rectangle<int> r)
     {
-        knobs[i]->label.setBounds (r.removeFromTop (18));
-        knobs[i]->slider.setBounds (r);
+        k.label.setBounds (r.removeFromTop (18));
+        k.slider.setBounds (r);
     };
+    const int rowH = (getHeight() - kMargin - kHead + kGap) / 4;
     for (int p = 0; p < (int) pads.size(); ++p)
-    {
-        const int x = kGap + p * (kPadW + kGap), y = kHead + kPadH + kGap;
-        pads[(size_t) p]->setBounds (x, kHead, kPadW, kPadH);
-        for (int i = 0; i < 12; ++i)
-            place ((size_t) (3 + p * 12 + i), { x + (i % 3) * kPadW / 3, y + (i / 3) * kKnobH, kPadW / 3, kKnobH - 4 });
-    }
-    const int sx = getWidth() - kSideW - kGap;
-    place (0, { sx, kHead, kSideW, kPadH });
-    place (1, { sx + kSideW / 2 - 55, kHead + kPadH + kGap, 110, kKnobH + 22 });
-    place (2, { sx + kSideW / 2 - 42, kHead + kPadH + kGap + 3 * kKnobH, 84, kKnobH - 4 });
+        pads[(size_t) p]->setBounds (kMargin + (p % 4) * (kPadW + kGap), kHead + (3 - p / 4) * rowH, kPadW, rowH - kGap);
+    for (int i = 0; i < (int) kPadKnobs; ++i)
+        place (padKnobs[(size_t) i], { kPanelX + 8 + (i % 4) * kKnobW, kHead + 8 + (i / 4) * (rowH - 1), kKnobW, kKnobH });
+    place (global[0], { kSideX, kHead, kSideW, 150 });
+    place (global[1], { kSideX + 10, kHead + 162, kSideW - 20, 128 });
+    place (global[2], { kSideX + kSideW / 2 - 42, getHeight() - kMargin - kKnobH, 84, kKnobH });
 }
