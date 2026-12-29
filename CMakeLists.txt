@@ -85,3 +85,12 @@ if(MSVC)
     target_compile_options(RN64PluginTest PRIVATE /utf-8 /arch:AVX2)
 endif()
 add_test(NAME plugin COMMAND RN64PluginTest)
+
+# 紹介動画の書き出し (本物の音源と画面を台本どおりに動かす)。tools/make_promo.py から使う
+add_executable(RN64PromoRender EXCLUDE_FROM_ALL tools/PromoRender.cpp)
+target_include_directories(RN64PromoRender PRIVATE Source $<TARGET_PROPERTY:RN64,INCLUDE_DIRECTORIES>)
+target_compile_definitions(RN64PromoRender PRIVATE $<TARGET_PROPERTY:RN64,COMPILE_DEFINITIONS>)
+target_link_libraries(RN64PromoRender PRIVATE RN64)
+if(MSVC)
+    target_compile_options(RN64PromoRender PRIVATE /utf-8 /arch:AVX2 /bigobj /wd4100 /wd4244)
+endif()
