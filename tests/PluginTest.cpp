@@ -145,6 +145,28 @@ int main (int argc, char** argv)
         ok &= report ("church rings on, all sound off stops it", church.first > 1e-3f && church.second == 0 && church.first > 100 * dry.first && unsent.first == dry.first);
     }
 
+    // ゲートリバーブ: 送ったパッドだけに掛かる
+    {
+        auto play = [&] (float send, int type)
+        {
+            RN64Processor g;
+            g.setPlayConfigDetails (0, 2, 48000, 512);
+            auto put = [&] (const char* id, float v) { auto* q = g.apvts.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+            put ("coupling", 0); put ("roomamount", 0); put ("gatetype", (float) type); put ("p03_gate", send);
+            g.prepareToPlay (48000, 512);
+            std::array<std::vector<float>, 2> x;
+            for (int pad : { kit::Rim, kit::Snare })
+            {
+                g.processBlock (buf, off);
+                g.strikeFromUI (pad, 1.0f);
+                for (int i = 0; i < 24; ++i) { g.processBlock (buf, none); x[pad == kit::Snare].push_back (buf.getRMSLevel (0, 0, 512)); }
+            }
+            return x;
+        };
+        const auto dry = play (0, 0), studio = play (1, 0), digital = play (1, 1);
+        ok &= report ("gate only where it is sent", studio[0] == dry[0] && digital[0] == dry[0] && studio[1][20] > 1.5f * dry[1][20] && digital[1][20] > 1.5f * dry[1][20]);
+    }
+
     // キットとパッドのファイル
     {
         auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("rn64-test-" + juce::Uuid().toString());

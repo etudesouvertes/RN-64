@@ -289,6 +289,33 @@ int main (int argc, char** argv)
         return dry.size() == off.size() && std::equal (dry.begin(), dry.end(), off.begin()) && ratio < 1.5 && end < 1e-5;
     } });
 
+    // ゲートリバーブ: 決めた長さまでは続き、そのあと急に消えること。Gate Cut では、太鼓自身の余韻も消えること
+    for (int type = 0; type < kGates; ++type)
+        checks.push_back ({ std::string ("gate ") + kGateNames[(size_t) type], [type] (std::string& d)
+        {
+            bool good = true;
+            for (double fs : { 44100.0, 96000.0 })
+                for (float time : { 0.15f, 0.28f, 0.5f })
+                {
+                    auto run = [&] (float send, float cut)
+                    {
+                        Engine e (kKitPads); loadKit (e, kKitPads);
+                        auto p = factoryKit()[kit::FloorTom].p; p.gate = send; p.cut = cut;
+                        e.setPad (kit::FloorTom, p); e.setGate (type, time); e.prepare (fs);
+                        return play (e, { { 0, kit::FloorTom, 0.9f } }, 1, fs);
+                    };
+                    const auto dry = run (0, 0), sent = run (1, 0), cut = run (0, 1);
+                    std::vector<float> wet (dry.size());
+                    for (size_t i = 0; i < dry.size(); ++i) wet[i] = sent[i] - dry[i];
+                    auto level = [&] (const std::vector<float>& x, double a, double b) { return db (rms (x, (size_t) (a * fs), (size_t) (b * fs))); };
+                    const double first = level (wet, 0.03, 0.06), last = level (wet, time - 0.05, time - 0.02), after = level (wet, time + 0.05, time + 0.08);
+                    const double body = level (dry, time + 0.05, time + 0.1), gone = level (cut, time + 0.05, time + 0.1);
+                    good &= last > first - 8 && after < last - 30 && gone < body - 30 && peak (sent, 0, sent.size()) < 1;
+                    if (fs < 50000 && time == 0.28f) d = text ("holds %+.1f dB until %.2f s, then %.0f dB; the drum itself %.0f dB with Cut", last - first, time, after - last, gone - body);
+                }
+            return good;
+        } });
+
     // 筒: 片側が閉じた筒なので、基音の 1・3・5・7 倍が鳴り、皮の 1.59 倍の音より前に出る。Tube 0 では逆
     checks.push_back ({ "tube rings at 1 3 5 7", [] (std::string& d)
     {

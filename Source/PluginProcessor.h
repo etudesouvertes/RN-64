@@ -11,7 +11,7 @@ struct PadParamDef
     float lo, hi, centre;  // centre: つまみの真ん中の値
     const char* unit;
 };
-constexpr size_t kPadKnobs = 17;
+constexpr size_t kPadKnobs = 19;
 const std::array<PadParamDef, kPadKnobs>& padParamDefs();  // 画面に並べる順
 juce::String padParamId (int pad, const char* id);
 juce::String padLabel (int pad);  // 「A01」の形。面とその中の番号
@@ -96,6 +96,8 @@ private:
     std::atomic<float>* rawOutput = nullptr;
     std::atomic<float>* rawRoomType = nullptr;
     std::atomic<float>* rawRoomAmount = nullptr;
+    std::atomic<float>* rawGateType = nullptr;
+    std::atomic<float>* rawGateTime = nullptr;
     std::array<std::atomic<float>, kPads> uiStrike {};
     juce::SmoothedValue<float> outGain { 1.0f };
 

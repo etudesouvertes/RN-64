@@ -20,7 +20,7 @@
 #include <cstdint>
 #include <immintrin.h>
 #include <vector>
-#include "Room.h"
+#include "Gate.h"
 
 namespace rn64 {
 
@@ -54,6 +54,8 @@ struct PadParams
     float send = 1;         // 共鳴への参加 (0 = 参加しない)
     float react = 1;        // 叩いたときに結合を開く度合い (全体の React にかける)
     float room = 1;         // 部屋の響きへ送る量
+    float gate = 0;         // ゲートリバーブへ送る量
+    float cut = 0;          // ゲートが閉じるとき、パッド自身の余韻も切る度合い
 
     bool operator== (const PadParams&) const = default;
 };
@@ -220,12 +222,16 @@ public:
         u = bendEnv = wireEnv = hpState = hpPrev = lpState = 0;
         pulsePos = pulseLen = tipPos = tipLen = 0;
         awake = highAwake = false;
+        sinceHit = holdLeft = 0;
+        body = 1;
+        shutting = false;
         chokeMul = 1;
     }
 
     void setSeed (std::uint32_t s) { rng = s; }
     void setTarget (const PadParams& p) { target = p; }
     const PadParams& params() const { return now; }
+    const PadParams& goal() const { return target; }
     void snapToTarget() { now = target; dirty = true; }
 
     // つまみの値へなめらかに寄せる。変わったら true
@@ -241,6 +247,7 @@ public:
         lin (now.level, target.level); lin (now.pan, target.pan); lin (now.send, target.send);
         lin (now.density, target.density); lin (now.shimmer, target.shimmer);
         lin (now.tube, target.tube); lin (now.room, target.room);
+        lin (now.gate, target.gate); lin (now.cut, target.cut);
         now.react = target.react;
         dirty = false;
         return true;
@@ -297,8 +304,11 @@ public:
         gainR = now.level * (float) (std::sin (a) * std::sqrt (2.0));
     }
 
-    void strike (float velocity)
+    // hold: 打ってから、Gate Cut が余韻を切るまでのサンプル数
+    void strike (float velocity, int hold = 0)
     {
+        sinceHit = 0;
+        holdLeft = hold;
         velocity = std::clamp (velocity, 0.0f, 1.0f);
         const double ms = 9.0 * std::pow (0.22 / 9.0, (double) now.hardness) * (1.45 - 0.6 * velocity);
         pulseLen = std::max (2, (int) (ms * 0.001 * fs));
@@ -325,7 +335,7 @@ public:
             F = pulseAmp * 0.5f * (1.0f - std::cos ((float) (2.0 * kPi) * (pulsePos + 0.5f) / (float) pulseLen));
             ++pulsePos;
         }
-        const float body = F;  // 筒の空気には、バチ先の細かい音は伝えない
+        const float slow = F;  // 筒の空気には、バチ先の細かい音は伝えない
         if (tipPos < tipLen)
         {
             F += tipAmp * 0.5f * (1.0f - std::cos ((float) (2.0 * kPi) * (tipPos + 0.5f) / (float) tipLen));
@@ -334,7 +344,7 @@ public:
         const float b = 1.0f + bendRange * bendEnv;
         bendEnv *= bendDecay;
         if (now.shimmer > 0) shimmer (b * b);
-        if (now.tube > 0) driveTube (b * b, body * dt);
+        if (now.tube > 0) driveTube (b * b, slow * dt);
         const __m256 b2 = _mm256_set1_ps (b * b), fs8 = _mm256_set1_ps (F * dt), ck = _mm256_set1_ps (chokeMul);
         __m256 au = _mm256_setzero_ps();
         for (int i = 0; i < modes; i += 8)
@@ -417,6 +427,21 @@ public:
                 e += 0.5 * (w * w + o * (1 - 0.25 * dt * dt * o) * airQ[k] * airQ[k]);
             }
         return e;
+    }
+
+    // ゲートリバーブへ送る音の窓。Digital は、叩いた直後だけを入れないと、余韻のぶん切れ目がぼやける
+    float hitWindow (bool onlyHit)
+    {
+        if (! onlyHit) return 1;
+        const float t = (float) sinceHit++ * dt;
+        return t < 0.025f ? 1.0f : t < 0.15f ? std::exp ((0.025f - t) / 0.0083f) : 0.0f;
+    }
+    // Gate Cut を掛けた、パッド自身の音の倍率。閉じたあとは、次に叩くか、パッドが眠るまで閉じたまま
+    float bodyGain()
+    {
+        if (holdLeft > 0) { --holdLeft; body += (1 - body) * std::min (1.0f, dt / 0.0005f); if (holdLeft == 0) shutting = true; }
+        else if (shutting) body *= 1 - dt / 0.007f;
+        return 1 - now.cut * (1 - body);
     }
 
     float gainL = 1, gainR = 1;
@@ -613,6 +638,9 @@ private:
     bool dirty = true, highAwake = false;
     int pulsePos = 0, pulseLen = 0, tipPos = 0, tipLen = 0;
     float chokeMul = 1;
+    int sinceHit = 0, holdLeft = 0;
+    float body = 1;
+    bool shutting = false;
     float pulseAmp = 0, tipAmp = 0, bendEnv = 0, bendRange = 0, bendDecay = 0;
     float wireEnv = 0, wireRelease = 0, hpCoef = 0, hpState = 0, hpPrev = 0, lpCoef = 0, lpState = 0;
     std::uint32_t rng = 1;
@@ -634,6 +662,7 @@ public:
     {
         fs = sampleRate;
         rooms.prepare (fs);
+        gate.prepare (fs);
         for (auto& p : pads) { p.prepare (fs); p.snapToTarget(); }
         coupling = couplingTarget;
         link = linkTarget;
@@ -642,7 +671,8 @@ public:
         chunkLeft = 0;
         stale = true;
     }
-    void reset() { for (auto& p : pads) p.reset(); rooms.reset(); openTarget = open = 0; busStale = true; }
+    void reset() { for (auto& p : pads) p.reset(); rooms.reset(); gate.reset(); openTarget = open = 0; busStale = true; }
+    void setGate (int type, float seconds) { gateType = type; gate.set (type, seconds); }
     void setRoom (int type, float amount) { rooms.set (type, amount); }
 
     void setPad (int p, const PadParams& pp) { pads[(size_t) p].setTarget (pp); }
@@ -654,7 +684,9 @@ public:
     void strike (int p, float velocity)
     {
         if (p < 0 || p >= size()) return;
-        pads[(size_t) p].strike (velocity);
+        auto& pd = pads[(size_t) p];
+        pd.strike (velocity, (int) (gate.seconds() * fs));
+        if (const auto& t = pd.goal(); t.gate > 0 && t.level > 0) gate.strike (std::clamp (velocity, 0.0f, 1.0f), t.gate);
         busStale = true;
         openTarget = std::max (openTarget, std::clamp (velocity, 0.0f, 1.0f) * pads[(size_t) p].params().react);
     }
@@ -667,9 +699,10 @@ public:
         for (int at = 0; at < n; at += Rooms::kBlock)
         {
             const int m = std::min (n - at, Rooms::kBlock);
-            float sendL[Rooms::kBlock] {}, sendR[Rooms::kBlock] {};
-            renderPads (L + at, R + at, sendL, sendR, m);
+            float sendL[Rooms::kBlock] {}, sendR[Rooms::kBlock] {}, gateL[Rooms::kBlock] {}, gateR[Rooms::kBlock] {};
+            renderPads (L + at, R + at, sendL, sendR, gateL, gateR, m);
             rooms.process (sendL, sendR, L + at, R + at, m);
+            gate.process (gateL, gateR, L + at, R + at, m);
         }
     }
 
@@ -680,8 +713,8 @@ public:
     double testRateScale = 1;  // 試験用: 結合を上限より強くする
 
 private:
-    // パッドの音を L・R に足し込み、部屋へ送る分を sendL・sendR に足し込む
-    void renderPads (float* L, float* R, float* sendL, float* sendR, int n)
+    // パッドの音を L・R に足し込み、部屋へ送る分を sendL・sendR に、ゲートリバーブへ送る分を gateL・gateR に足し込む
+    void renderPads (float* L, float* R, float* sendL, float* sendR, float* gateL, float* gateR, int n)
     {
         for (int i = 0; i < n; ++i)
         {
@@ -728,7 +761,7 @@ private:
                     force[k] = toForce (sb);
                 }
             }
-            float l = 0, r = 0, sl = 0, sr = 0;
+            float l = 0, r = 0, sl = 0, sr = 0, gl = 0, gr = 0;
             for (size_t p = 0; p < pads.size(); ++p)
             {
                 auto& pd = pads[p];
@@ -740,7 +773,14 @@ private:
                     continue;
                 }
                 if (! coupled) pd.advance();
-                const float y = pd.finish ((float) Fc);
+                float y = pd.finish ((float) Fc);
+                if (pd.params().gate > 0)
+                {
+                    const float z = y * pd.params().gate * pd.hitWindow (gateType == 1);
+                    gl += z * pd.gainL;
+                    gr += z * pd.gainR;
+                }
+                if (pd.params().cut > 0) y *= pd.bodyGain();
                 l += y * pd.gainL;
                 r += y * pd.gainR;
                 sl += y * pd.gainL * pd.params().room;
@@ -750,6 +790,8 @@ private:
             R[i] += r * kOut;
             sendL[i] += sl * kOut;
             sendR[i] += sr * kOut;
+            gateL[i] += gl * kOut;
+            gateR[i] += gr * kOut;
         }
     }
 
@@ -916,6 +958,8 @@ private:
     double fs = 48000;
     int chunkLeft = 0;
     Rooms rooms;
+    Gate gate;
+    int gateType = 0;
     bool stale = true;
 };
 

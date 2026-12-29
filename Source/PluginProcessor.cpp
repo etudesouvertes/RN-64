@@ -24,6 +24,8 @@ const std::array<PadParamDef, kPadKnobs>& padParamDefs()
         { "level",    "Level",    &PadParams::level,    0.0f,  4.0f,    1.0f,   "x" },
         { "pan",      "Pan",      &PadParams::pan,      -1.0f, 1.0f,    0.0f,   "pan" },
         { "room",     "Room Send", &PadParams::room,    0.0f,  1.0f,    0.5f,   "%" },
+        { "gate",     "Gate Send", &PadParams::gate,    0.0f,  1.0f,    0.5f,   "%" },
+        { "cut",      "Gate Cut", &PadParams::cut,      0.0f,  1.0f,    0.5f,   "%" },
     } };
     return defs;
 }
@@ -79,6 +81,10 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     for (auto& r : rn64::kRoomSpecs) rooms.add (r.name);
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "roomtype", 1 }, "Room Type", rooms, 0));
     layout.add (makeParam ("roomamount", "Room", 0, 1, 0.5f, 0.5f, "%"));
+    juce::StringArray gates;
+    for (auto* g : rn64::kGateNames) gates.add (g);
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "gatetype", 1 }, "Gate Type", gates, 0));
+    layout.add (makeParam ("gatetime", "Gate Time", rn64::kGateMin, rn64::kGateMax, 0.28f, 0.28f, "s"));
     for (int p = 0; p < RN64Processor::kPads; ++p)
     {
         const auto& kit = rn64::factoryKit()[(size_t) p];
@@ -114,6 +120,8 @@ RN64Processor::RN64Processor()
     rawOutput = apvts.getRawParameterValue ("output");
     rawRoomType = apvts.getRawParameterValue ("roomtype");
     rawRoomAmount = apvts.getRawParameterValue ("roomamount");
+    rawGateType = apvts.getRawParameterValue ("gatetype");
+    rawGateTime = apvts.getRawParameterValue ("gatetime");
     for (int p = 0; p < kPads; ++p)
     {
         for (size_t i = 0; i < kPadKnobs; ++i) raw[(size_t) p][i] = apvts.getRawParameterValue (padParamId (p, padParamDefs()[i].id));
@@ -133,6 +141,7 @@ void RN64Processor::pushParams()
     engine.setReact (rawReact->load());
     engine.setLink (rawLink->load());
     engine.setRoom (juce::roundToInt (rawRoomType->load()), rawRoomAmount->load());
+    engine.setGate (juce::roundToInt (rawGateType->load()), rawGateTime->load());
     outGain.setTargetValue (rawOutput->load());
     for (int p = 0; p < kPads; ++p)
     {
@@ -271,7 +280,7 @@ void RN64Processor::setPadName (int pad, const juce::String& name)
     updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
-static const char* const kGlobalIds[] { "coupling", "react", "link", "output", "roomtype", "roomamount" };
+static const char* const kGlobalIds[] { "coupling", "react", "link", "output", "roomtype", "roomamount", "gatetype", "gatetime" };
 
 juce::String RN64Processor::saveKit (const juce::File& file)
 {
