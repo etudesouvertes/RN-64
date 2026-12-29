@@ -11,7 +11,7 @@ struct PadParamDef
     float lo, hi, centre;  // centre: つまみの真ん中の値
     const char* unit;
 };
-constexpr size_t kPadKnobs = 16;
+constexpr size_t kPadKnobs = 17;
 const std::array<PadParamDef, kPadKnobs>& padParamDefs();  // 画面に並べる順
 juce::String padParamId (int pad, const char* id);
 juce::String padLabel (int pad);  // 「A01」の形。面とその中の番号
@@ -36,7 +36,7 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 10.0; }
+    double getTailLengthSeconds() const override { return 14.0; }
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
@@ -94,6 +94,8 @@ private:
     std::atomic<float>* rawReact = nullptr;
     std::atomic<float>* rawLink = nullptr;
     std::atomic<float>* rawOutput = nullptr;
+    std::atomic<float>* rawRoomType = nullptr;
+    std::atomic<float>* rawRoomAmount = nullptr;
     std::array<std::atomic<float>, kPads> uiStrike {};
     juce::SmoothedValue<float> outGain { 1.0f };
 

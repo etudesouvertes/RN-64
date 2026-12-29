@@ -248,6 +248,47 @@ int main (int argc, char** argv)
         return on > -48 && on < -37 && without < on - 15 && jump < 4;
     } });
 
+    // 部屋: 余韻が狙いの長さで、どのサンプルレートでもそろい、ふくらまないこと
+    for (int type = 0; type < kRooms; ++type)
+        checks.push_back ({ std::string ("room ") + kRoomSpecs[(size_t) type].name, [type] (std::string& d)
+        {
+            const double want[kRooms] { 0.36, 1.0, 2.8, 5.6 };
+            double t60[3] {}; int k = 0; bool good = true;
+            for (double fs : { 44100.0, 48000.0, 96000.0 })
+            {
+                Room r; r.prepare (fs, kRoomSpecs[(size_t) type]);
+                const size_t n = (size_t) (2.2 * want[type] * fs);
+                std::vector<float> x (n), a (n), b (n);
+                std::mt19937 g (5);
+                for (size_t i = 0; i < (size_t) (0.02 * fs); ++i) x[i] = (float) ((double) g() / 4294967296.0 - 0.5);
+                r.process (x.data(), x.data(), a.data(), b.data(), (int) n);
+                const double early = db (rms (a, (size_t) (0.4 * want[type] * fs), (size_t) (0.6 * want[type] * fs))), after = db (rms (a, (size_t) (0.9 * want[type] * fs), (size_t) (1.1 * want[type] * fs)));
+                t60[k++] = 60 * 0.5 * want[type] / (early - after);
+                good &= std::abs (std::log (t60[k - 1] / want[type])) < 0.2 && peak (a, 0, n) < 10;
+            }
+            d = text ("rings for %.2f / %.2f / %.2f s at 44.1 / 48 / 96 kHz", t60[0], t60[1], t60[2]);
+            return good;
+        } });
+    checks.push_back ({ "room switches and rests", [] (std::string& d)
+    {
+        // 部屋の量 0 では元の音のまま。鳴っている途中で部屋を替えても飛ばず、鳴り終わったら完全な無音になる
+        auto run = [] (float amount, int second, double secs)
+        {
+            Engine e (kKitPads); loadKit (e, kKitPads); e.setRoom (kRooms - 1, amount); e.prepare (48000);
+            auto x = play (e, { { 0, kit::Snare, 0.9f } }, 0.6, 48000);
+            e.setRoom (second, amount);
+            auto y = play (e, {}, secs, 48000);
+            x.insert (x.end(), y.begin(), y.end());
+            return x;
+        };
+        Engine plain (kKitPads); loadKit (plain, kKitPads); plain.prepare (48000);
+        const auto dry = play (plain, { { 0, kit::Snare, 0.9f } }, 1, 48000), off = run (0, 0, 0.4), kept = run (1, kRooms - 1, 0.4), moved = run (1, 0, 2);
+        auto step = [] (const std::vector<float>& x) { double m = 0; for (size_t i = 28000; i < 29600; ++i) m = std::max (m, (double) std::abs (x[i + 1] - x[i])); return m; };
+        const double ratio = step (moved) / step (kept), end = rms (moved, moved.size() - 4800, moved.size());
+        d = text ("largest step while switching: %.2f of staying; 2 s later %.0f dB", ratio, db (end));
+        return dry.size() == off.size() && std::equal (dry.begin(), dry.end(), off.begin()) && ratio < 1.5 && end < 1e-5;
+    } });
+
     // 筒: 片側が閉じた筒なので、基音の 1・3・5・7 倍が鳴り、皮の 1.59 倍の音より前に出る。Tube 0 では逆
     checks.push_back ({ "tube rings at 1 3 5 7", [] (std::string& d)
     {

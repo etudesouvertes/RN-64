@@ -23,6 +23,7 @@ const std::array<PadParamDef, kPadKnobs>& padParamDefs()
         { "react",    "React",    &PadParams::react,    0.0f,  1.0f,    0.5f,   "%" },
         { "level",    "Level",    &PadParams::level,    0.0f,  4.0f,    1.0f,   "x" },
         { "pan",      "Pan",      &PadParams::pan,      -1.0f, 1.0f,    0.0f,   "pan" },
+        { "room",     "Room Send", &PadParams::room,    0.0f,  1.0f,    0.5f,   "%" },
     } };
     return defs;
 }
@@ -34,7 +35,7 @@ juce::String padParamId (int pad, const char* id)
 
 // あとから加えたつまみ。それを知らない古いファイルや DAW の状態では、同梱の音の値ではなく、効かない値 (0) で読む。
 // 同梱の値で読むと、前に作った音に、入れていない効果が加わってしまう
-static bool addedLater (const juce::String& id) { return id == "tube"; }
+static bool addedLater (const juce::String& id) { return id == "tube" || id == "roomamount"; }
 
 juce::String padLabel (int pad)
 {
@@ -74,6 +75,10 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     layout.add (makeParam ("react", "React", 0, 1, 0.5f, 0.5f, "%"));
     layout.add (makeParam ("link", "Bank Link", 0, 1, 0.5f, 0.3f, "%"));
     layout.add (makeParam ("output", "Output", 0, 2, 1, 0.8f, "x"));
+    juce::StringArray rooms;
+    for (auto& r : rn64::kRoomSpecs) rooms.add (r.name);
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "roomtype", 1 }, "Room Type", rooms, 0));
+    layout.add (makeParam ("roomamount", "Room", 0, 1, 0.5f, 0.5f, "%"));
     for (int p = 0; p < RN64Processor::kPads; ++p)
     {
         const auto& kit = rn64::factoryKit()[(size_t) p];
@@ -107,6 +112,8 @@ RN64Processor::RN64Processor()
     rawReact = apvts.getRawParameterValue ("react");
     rawLink = apvts.getRawParameterValue ("link");
     rawOutput = apvts.getRawParameterValue ("output");
+    rawRoomType = apvts.getRawParameterValue ("roomtype");
+    rawRoomAmount = apvts.getRawParameterValue ("roomamount");
     for (int p = 0; p < kPads; ++p)
     {
         for (size_t i = 0; i < kPadKnobs; ++i) raw[(size_t) p][i] = apvts.getRawParameterValue (padParamId (p, padParamDefs()[i].id));
@@ -125,6 +132,7 @@ void RN64Processor::pushParams()
     engine.setCoupling (rawCoupling->load());
     engine.setReact (rawReact->load());
     engine.setLink (rawLink->load());
+    engine.setRoom (juce::roundToInt (rawRoomType->load()), rawRoomAmount->load());
     outGain.setTargetValue (rawOutput->load());
     for (int p = 0; p < kPads; ++p)
     {
@@ -207,15 +215,17 @@ void RN64Processor::setStateInformation (const void* data, int size)
     auto xml = getXmlFromBinary (data, size);
     if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return;
     auto state = juce::ValueTree::fromXml (*xml);
+    auto fillOld = [&state] (const juce::String& id, const juce::String& neighbour)
+    {
+        if (! addedLater (id.fromLastOccurrenceOf ("_", false, false)) || ! state.getChildWithProperty ("id", neighbour).isValid() || state.getChildWithProperty ("id", id).isValid()) return;
+        juce::ValueTree v ("PARAM");
+        v.setProperty ("id", id, nullptr);
+        v.setProperty ("value", 0.0f, nullptr);
+        state.appendChild (v, nullptr);
+    };
+    fillOld ("roomamount", "coupling");
     for (int p = 0; p < kPads; ++p)
-        for (auto& d : padParamDefs())
-            if (addedLater (d.id) && state.getChildWithProperty ("id", padParamId (p, "tune")).isValid() && ! state.getChildWithProperty ("id", padParamId (p, d.id)).isValid())
-            {
-                juce::ValueTree v ("PARAM");
-                v.setProperty ("id", padParamId (p, d.id), nullptr);
-                v.setProperty ("value", 0.0f, nullptr);
-                state.appendChild (v, nullptr);
-            }
+        for (auto& d : padParamDefs()) fillOld (padParamId (p, d.id), padParamId (p, "tune"));
     apvts.replaceState (state);
     // 名前を保存していなかったころの状態では、同梱のキットの名前にする
     auto n = factoryNames();
@@ -261,7 +271,7 @@ void RN64Processor::setPadName (int pad, const juce::String& name)
     updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
-static const char* const kGlobalIds[] { "coupling", "react", "link", "output" };
+static const char* const kGlobalIds[] { "coupling", "react", "link", "output", "roomtype", "roomamount" };
 
 juce::String RN64Processor::saveKit (const juce::File& file)
 {
@@ -307,7 +317,7 @@ juce::String RN64Processor::loadKit (const juce::File& file, juce::String& notic
     for (auto* id : kGlobalIds)
     {
         auto* prm = apvts.getParameter (id);
-        values.add (prm, globals.getProperty (id, {}), prm->getDefaultValue());
+        values.add (prm, globals.getProperty (id, {}), globals.isObject() && addedLater (id) ? 0.0f : prm->getDefaultValue());
     }
     auto n = factoryNames();
     std::array<int, kPads> note {}, choke {};

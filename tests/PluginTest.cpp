@@ -126,6 +126,25 @@ int main (int argc, char** argv)
                                                          && o.padName (63) == "Long Tube 4" && std::abs (o.apvts.getRawParameterValue ("p17_tune")->load() - 165) < 0.1f);
     }
 
+    // 部屋: スネアが鳴り終わっても響きが残る。Room Send 0 % のパッドは送らない
+    {
+        auto tail = [&] (float amount, float send)
+        {
+            RN64Processor r;
+            r.setPlayConfigDetails (0, 2, 48000, 512);
+            auto put = [&] (const char* id, float v) { auto* q = r.apvts.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+            put ("coupling", 0); put ("roomtype", 3); put ("roomamount", amount); put ("p03_room", send);
+            r.prepareToPlay (48000, 512);
+            r.strikeFromUI (kit::Snare, 1.0f);
+            for (int i = 0; i < 200; ++i) r.processBlock (buf, none);
+            const float heard = buf.getMagnitude (0, 512);
+            r.processBlock (buf, off);
+            return std::pair (heard, buf.getMagnitude (0, 512));
+        };
+        const auto church = tail (1, 1), dry = tail (0, 1), unsent = tail (1, 0);
+        ok &= report ("church rings on, all sound off stops it", church.first > 1e-3f && church.second == 0 && church.first > 100 * dry.first && unsent.first == dry.first);
+    }
+
     // キットとパッドのファイル
     {
         auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("rn64-test-" + juce::Uuid().toString());
@@ -188,6 +207,25 @@ int main (int argc, char** argv)
             juce::AudioProcessor::copyXmlToBinary (*xml, st);
             t.setStateInformation (st.getData(), (int) st.getSize());
             ok &= report ("sounds from before Tube stay as they were", good && t.apvts.getRawParameterValue (tubeId)->load() == 0.0f);
+        }
+
+        // 部屋を知らない古いキットと DAW の状態では、部屋の量は 0
+        {
+            RN64Processor t;
+            auto amount = [&] { return t.apvts.getRawParameterValue ("roomamount")->load(); };
+            const auto f = dir.getChildFile ("before-room.rn64kit");
+            bool good = amount() > 0.1f && t.saveKit (f).isEmpty() && t.loadKit (f, notice).isEmpty() && amount() > 0.1f;
+            auto root = juce::JSON::parse (f.loadFileAsString());
+            for (auto* id : { "roomtype", "roomamount" }) root.getProperty ("params", {}).getDynamicObject()->removeProperty (id);
+            f.replaceWithText (juce::JSON::toString (root));
+            good = good && t.loadKit (f, notice).isEmpty() && amount() == 0.0f;
+            t.loadFactoryKit();
+            t.getStateInformation (st);
+            auto xml = juce::AudioProcessor::getXmlFromBinary (st.getData(), (int) st.getSize());
+            for (int i = xml->getNumChildElements(); --i >= 0;) if (xml->getChildElement (i)->getStringAttribute ("id").startsWith ("room")) xml->removeChildElement (xml->getChildElement (i), true);
+            juce::AudioProcessor::copyXmlToBinary (*xml, st);
+            t.setStateInformation (st.getData(), (int) st.getSize());
+            ok &= report ("sounds from before the room stay dry", good && amount() == 0.0f);
         }
 
         // 壊れたファイル・別の種類のファイルでは、何も変わらない

@@ -53,7 +53,9 @@ private:
     RN64Processor& proc;
     Look look;
     std::vector<std::unique_ptr<PadView>> pads;
-    std::array<Knob, 4> global;               // Resonance・React・Bank Link・Output
+    std::array<Knob, 5> global;               // Resonance・React・Bank Link・Room・Output
+    juce::ComboBox roomType;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> roomTypeAttachment;
     std::array<juce::TextButton, rn64::kBanks> bankButtons;
     std::array<float, rn64::kBanks> bankGlow {};
     int bank = 0;

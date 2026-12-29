@@ -4,8 +4,8 @@
 namespace
 {
 const juce::Colour kBack (0xff17191c), kPanel (0xff202327), kLine (0xff363b41), kInk (0xffe6e8ea), kDim (0xff9aa3ab), kGlow (0xffff9f45);
-constexpr int kPadW = 116, kPadH = 92, kKnobW = 88, kKnobH = 92, kSideW = 140, kHead = 44, kGap = 8, kMargin = 12;
-constexpr int kPanelX = kMargin + 4 * (kPadW + kGap) + 8, kPanelW = 4 * kKnobW + 16, kSideX = kPanelX + kPanelW + 8;
+constexpr int kPadW = 116, kPadH = 92, kKnobW = 88, kKnobH = 92, kSideW = 184, kHead = 44, kGap = 8, kMargin = 12;
+constexpr int kPanelX = kMargin + 4 * (kPadW + kGap) + 8, kPanelW = 5 * kKnobW + 16, kSideX = kPanelX + kPanelW + 8;
 constexpr const char* kKeys = "ZXCVASDFQWER1234";  // パッドの番号の順 (左下から)
 }
 
@@ -19,6 +19,9 @@ RN64Editor::Look::Look()
     setColour (juce::TextButton::textColourOffId, kDim);
     setColour (juce::TextButton::textColourOnId, kBack);
     setColour (juce::ComboBox::outlineColourId, kLine);
+    setColour (juce::ComboBox::backgroundColourId, kBack);
+    setColour (juce::ComboBox::textColourId, kInk);
+    setColour (juce::ComboBox::arrowColourId, kDim);
 }
 
 void RN64Editor::Look::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float a0, float a1, juce::Slider& s)
@@ -83,8 +86,13 @@ void RN64Editor::PadView::mouseDown (const juce::MouseEvent& e)
 RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
 {
     setLookAndFeel (&look);
-    const std::array<std::pair<const char*, const char*>, 4> names { { { "coupling", "Resonance" }, { "react", "React" }, { "link", "Bank Link" }, { "output", "Output" } } };
+    const std::array<std::pair<const char*, const char*>, 5> names { { { "coupling", "Resonance" }, { "react", "React" }, { "link", "Bank Link" }, { "roomamount", "Room" }, { "output", "Output" } } };
     for (size_t i = 0; i < names.size(); ++i) { setUpKnob (global[i], names[i].second); attach (global[i], names[i].first); }
+    for (int i = 0; i < rn64::kRooms; ++i) roomType.addItem (rn64::kRoomSpecs[(size_t) i].name, i + 1);
+    roomType.setWantsKeyboardFocus (false);
+    roomType.setMouseClickGrabsKeyboardFocus (false);
+    addAndMakeVisible (roomType);
+    roomTypeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "roomtype", roomType);
     for (size_t i = 0; i < kPadKnobs; ++i) setUpKnob (padKnobs[i], padParamDefs()[i].name);
     for (int i = 0; i < RN64Processor::kPads; ++i) addChildComponent (*pads.emplace_back (std::make_unique<PadView> (*this, i)));
     for (auto* b : { &kitButton, &padButton })
@@ -322,15 +330,20 @@ void RN64Editor::resized()
     const int rowH = (getHeight() - kMargin - kHead + kGap) / 4;
     for (int p = 0; p < (int) pads.size(); ++p)
         pads[(size_t) p]->setBounds (kMargin + (p % 4) * (kPadW + kGap), kHead + (3 - (p % rn64::kBank) / 4) * rowH, kPadW, rowH - kGap);
-    for (int i = 0; i < (int) kPadKnobs; ++i)
+    // 4 列に 16 個。5 列目は、鳴ったあとの音を送る先 (Room Send)
+    for (int i = 0; i < 16; ++i)
         place (padKnobs[(size_t) i], { kPanelX + 8 + (i % 4) * kKnobW, kHead + 6 + (i / 4) * 98, kKnobW, kKnobH });
+    place (padKnobs[16], { kPanelX + 8 + 4 * kKnobW, kHead + 6, kKnobW, kKnobH });
     // 一番下の段: MIDI ノートと止め合い
     juce::Rectangle<int> row (kPanelX + 8, kHead + 6 + 4 * 98 + 2, 4 * kKnobW, 22);
     mapLabel.setBounds (row.removeFromLeft (56));
     note.setBounds (row.removeFromLeft (150).reduced (3, 0));
     choke.setBounds (row.removeFromLeft (130).reduced (3, 0));
+    const int half = kSideW / 2;
     place (global[0], { kSideX, kHead, kSideW, 140 });
-    place (global[1], { kSideX + 22, kHead + 146, kSideW - 44, 92 });
-    place (global[2], { kSideX + 22, kHead + 242, kSideW - 44, 92 });
-    place (global[3], { kSideX + 22, getHeight() - kMargin - 90, kSideW - 44, 90 });
+    place (global[1], { kSideX, kHead + 146, half, 92 });
+    place (global[2], { kSideX + half, kHead + 146, half, 92 });
+    roomType.setBounds (kSideX + 8, kHead + 262, kSideW - 16, 26);
+    place (global[3], { kSideX, kHead + 296, half, 92 });
+    place (global[4], { kSideX + half, kHead + 296, half, 92 });
 }

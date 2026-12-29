@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <immintrin.h>
 #include <vector>
+#include "Room.h"
 
 namespace rn64 {
 
@@ -52,6 +53,7 @@ struct PadParams
     float pan = 0;          // -1〜1
     float send = 1;         // 共鳴への参加 (0 = 参加しない)
     float react = 1;        // 叩いたときに結合を開く度合い (全体の React にかける)
+    float room = 1;         // 部屋の響きへ送る量
 
     bool operator== (const PadParams&) const = default;
 };
@@ -238,7 +240,7 @@ public:
         lin (now.position, target.position); lin (now.bend, target.bend); lin (now.wires, target.wires);
         lin (now.level, target.level); lin (now.pan, target.pan); lin (now.send, target.send);
         lin (now.density, target.density); lin (now.shimmer, target.shimmer);
-        lin (now.tube, target.tube);
+        lin (now.tube, target.tube); lin (now.room, target.room);
         now.react = target.react;
         dirty = false;
         return true;
@@ -631,6 +633,7 @@ public:
     void prepare (double sampleRate)
     {
         fs = sampleRate;
+        rooms.prepare (fs);
         for (auto& p : pads) { p.prepare (fs); p.snapToTarget(); }
         coupling = couplingTarget;
         link = linkTarget;
@@ -639,7 +642,8 @@ public:
         chunkLeft = 0;
         stale = true;
     }
-    void reset() { for (auto& p : pads) p.reset(); openTarget = open = 0; busStale = true; }
+    void reset() { for (auto& p : pads) p.reset(); rooms.reset(); openTarget = open = 0; busStale = true; }
+    void setRoom (int type, float amount) { rooms.set (type, amount); }
 
     void setPad (int p, const PadParams& pp) { pads[(size_t) p].setTarget (pp); }
     void setCoupling (float c) { couplingTarget = std::clamp (c, 0.0f, 1.0f); }
@@ -659,6 +663,25 @@ public:
 
     // 左右へ足し込む
     void render (float* L, float* R, int n)
+    {
+        for (int at = 0; at < n; at += Rooms::kBlock)
+        {
+            const int m = std::min (n - at, Rooms::kBlock);
+            float sendL[Rooms::kBlock] {}, sendR[Rooms::kBlock] {};
+            renderPads (L + at, R + at, sendL, sendR, m);
+            rooms.process (sendL, sendR, L + at, R + at, m);
+        }
+    }
+
+    // 叩いた瞬間の結合の強さは Resonance × reactPeak / (0.5 + Resonance)、閉じるまでの時定数は reactMs。
+    // Resonance に比例させると、50 % を超えたところで飽和して、かえって効きが弱くなった
+    float reactPeak = 3;
+    double reactMs = 60;
+    double testRateScale = 1;  // 試験用: 結合を上限より強くする
+
+private:
+    // パッドの音を L・R に足し込み、部屋へ送る分を sendL・sendR に足し込む
+    void renderPads (float* L, float* R, float* sendL, float* sendR, int n)
     {
         for (int i = 0; i < n; ++i)
         {
@@ -705,7 +728,7 @@ public:
                     force[k] = toForce (sb);
                 }
             }
-            float l = 0, r = 0;
+            float l = 0, r = 0, sl = 0, sr = 0;
             for (size_t p = 0; p < pads.size(); ++p)
             {
                 auto& pd = pads[p];
@@ -720,19 +743,16 @@ public:
                 const float y = pd.finish ((float) Fc);
                 l += y * pd.gainL;
                 r += y * pd.gainR;
+                sl += y * pd.gainL * pd.params().room;
+                sr += y * pd.gainR * pd.params().room;
             }
             L[i] += l * kOut;
             R[i] += r * kOut;
+            sendL[i] += sl * kOut;
+            sendR[i] += sr * kOut;
         }
     }
 
-    // 叩いた瞬間の結合の強さは Resonance × reactPeak / (0.5 + Resonance)、閉じるまでの時定数は reactMs。
-    // Resonance に比例させると、50 % を超えたところで飽和して、かえって効きが弱くなった
-    float reactPeak = 3;
-    double reactMs = 60;
-    double testRateScale = 1;  // 試験用: 結合を上限より強くする
-
-private:
     static constexpr int kD = 2 * kBuses;
     using Vec = std::array<double, kD>;
 
@@ -895,6 +915,7 @@ private:
     float react = 0, reactTarget = 0, open = 0, openTarget = 0, openRelease = 0, openAttack = 0;
     double fs = 48000;
     int chunkLeft = 0;
+    Rooms rooms;
     bool stale = true;
 };
 
