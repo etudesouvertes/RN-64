@@ -223,6 +223,31 @@ int main (int argc, char** argv)
         return worst < 0.1;
     } });
 
+    // 皮の高い響き: タムの 3〜8 kHz が、聴いて選んだ量で出ること。Density で消していくとき、音量が飛ばないこと
+    checks.push_back ({ "skins reach the high range", [] (std::string& d)
+    {
+        auto high = [] (float material, float density)
+        {
+            Engine e (1); auto p = factoryKit()[kit::FloorTom].p; p.material = material; p.density = density;
+            e.setPad (0, p); e.prepare (48000);
+            auto x = play (e, { { 0, 0, 0.8f } }, 0.5, 48000);
+            double all = 1e-20, hi = 1e-20;
+            for (float y : x) all += (double) y * y;
+            for (double f = 3000; f < 8000; f += 20)  // 20 Hz おきのフーリエ変換で、3〜8 kHz の割合を求める
+            {
+                const double c = 2 * std::cos (2 * kPi * f / 48000); double p1 = 0, p2 = 0;
+                for (float y : x) { const double o = y + c * p1 - p2; p2 = p1; p1 = o; }
+                hi += (p1 * p1 + p2 * p2 - c * p1 * p2) * 2 * 20 / 48000;
+            }
+            return 10 * std::log10 (hi / all);
+        };
+        const double on = high (0, 0), without = high (0, 0.25f);
+        double jump = 0, last = on;
+        for (int i = 1; i <= 20; ++i) { const double x = high (0, i * 0.01f); jump = std::max (jump, std::abs (x - last)); last = x; }
+        d = text ("floor tom 3-8 kHz: %.1f dB (faded out: %.1f). Largest step per 1 %% of Density: %.1f dB", on, without, jump);
+        return on > -48 && on < -37 && without < on - 15 && jump < 4;
+    } });
+
     // 筒: 片側が閉じた筒なので、基音の 1・3・5・7 倍が鳴り、皮の 1.59 倍の音より前に出る。Tube 0 では逆
     checks.push_back ({ "tube rings at 1 3 5 7", [] (std::string& d)
     {

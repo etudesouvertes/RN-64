@@ -26,6 +26,8 @@ namespace rn64 {
 constexpr int kMaxPads = 64;
 constexpr int kMinModes = 64;   // Density 0 % のときのモードの数
 constexpr int kModes = 512;     // Density 100 % のとき。8 の倍数
+constexpr int kHigh = 128;      // 皮の高い響き (最低音の 7〜68 倍) を受け持つモードの数。8 の倍数
+constexpr int kAllModes = kModes + kHigh;
 constexpr int kBank = 16;       // 1 面のパッドの数
 constexpr int kBanks = kMaxPads / kBank;
 constexpr int kBuses = 2;       // 面ごとの共鳴バスの数 (面どうしをつなぐバスも同じ数)。1 本では、ほとんど響き合わない組ができる（docs/development.md）
@@ -65,6 +67,11 @@ struct ModeTables
     std::array<float, kModes> portDrum {}, portPlate {}, pickDrum {}, pickPlate {};  // 結合点と収音点の値
     std::array<float, kModes> volDrum {}, volPlate {};  // 面全体が押し出す空気の量
 
+    // 皮の高い響き: 実際の膜では何千個もあるモードから、対数の間隔で選んだもの。1 個が代表する数の平方根だけ、音を大きくする
+    std::array<double, kHigh> highLog {};
+    std::array<std::array<float, kR>, kHigh> highShape {};
+    std::array<float, kHigh> highPick {};
+
     static const ModeTables& get() { static const ModeTables t; return t; }
 
     float drum (int i, double r, double theta) const
@@ -73,6 +80,13 @@ struct ModeTables
         const int k = std::min ((int) x, kR - 2);
         const float a = (float) (x - k);
         return (drumShape[i][k] * (1 - a) + drumShape[i][k + 1] * a) * (float) std::cos (drumM[i] * theta);
+    }
+    float high (int i, double r) const
+    {
+        const double x = std::clamp (r, 0.0, 1.0) * (kR - 1);
+        const int k = std::min ((int) x, kR - 2);
+        const float a = (float) (x - k);
+        return highShape[i][k] * (1 - a) + highShape[i][k + 1] * a;
     }
     float plate (int i, double x, double y) const
     {
@@ -130,6 +144,41 @@ private:
             portDrum[i] = drum (i, 0.80, 0.55);  portPlate[i] = plate (i, 0.13, 0.19);
             pickDrum[i] = drum (i, 0.42, 0.9);   pickPlate[i] = plate (i, 0.37, 0.29);
         }
+        makeHighModes (d[0].z);
+    }
+
+    void makeHighModes (double z0)
+    {
+        constexpr double lo = 17.9, hi = 165;  // 膜のモードの番号 z の範囲。lo は、Density 0 % の 64 個の上の端
+        struct Mode { double z; int m; };
+        std::vector<Mode> h;
+        std::uint32_t r = 99991u;
+        for (int i = 0; i < kHigh; ++i)
+            while ((int) h.size() == i)
+            {
+                r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+                const double from = lo * std::pow (hi / lo, i / (kHigh - 1.0));
+                const int m = (int) (from * 0.85 * (r >> 8) / 16777216.0);
+                auto J = [m] (double x) { return std::cyl_bessel_j ((double) m, x); };
+                double x = from;
+                const double fx = J (x);
+                int step = 0;
+                while (step < 80 && fx * J (x + 0.05) >= 0) { x += 0.05; ++step; }
+                if (step == 80) continue;
+                double a = x, b = x + 0.05;
+                for (int it = 0; it < 40; ++it) { const double c = 0.5 * (a + b); if (fx * J (c) > 0) a = c; else b = c; }
+                if (std::none_of (h.begin(), h.end(), [&] (const Mode& o) { return o.m == m && std::abs (o.z - a) < 0.01; })) h.push_back ({ a, m });
+            }
+        std::sort (h.begin(), h.end(), [] (const Mode& a, const Mode& b) { return a.z < b.z; });
+        for (int i = 0; i < kHigh; ++i)
+        {
+            const auto [z, m] = h[(size_t) i];
+            highLog[i] = std::log (z / z0);
+            const double norm = (m == 0 ? 1.0 : std::sqrt (2.0)) / std::abs (std::cyl_bessel_j (m + 1.0, z));
+            for (int k = 0; k < kR; ++k) highShape[i][k] = (float) (norm * std::cyl_bessel_j ((double) m, z * k / (kR - 1.0)));
+            const double stands = z / 4 * z * std::log (hi / lo) / (kHigh - 1);  // 膜のモードは、z の幅 1 あたり約 z / 4 個
+            highPick[i] = (float) (high (i, 0.42) * std::cos (m * 0.9) * std::sqrt (stands * lo / z));
+        }
     }
 };
 
@@ -167,8 +216,8 @@ public:
         std::fill (std::begin (airQ), std::end (airQ), 0.0f);
         std::fill (std::begin (airV), std::end (airV), 0.0f);
         u = bendEnv = wireEnv = hpState = hpPrev = lpState = 0;
-        pulsePos = pulseLen = 0;
-        awake = false;
+        pulsePos = pulseLen = tipPos = tipLen = 0;
+        awake = highAwake = false;
         chokeMul = 1;
     }
 
@@ -238,6 +287,7 @@ public:
             php[i] = (float) (mix (t.pickDrum[i], t.pickPlate[i]) * now.mass * radiate);
             mob += 0.5 * (double) phcRaw[i] * phc[i] * dt;
         }
+        updateHigh (m, top, logTune, loss, s);
         if (now.shimmer > 0) updateMixer();
         if (now.tube > 0) updateTube (m, top);
         const double a = (now.pan + 1) * 0.25 * kPi;
@@ -252,6 +302,10 @@ public:
         pulseLen = std::max (2, (int) (ms * 0.001 * fs));
         pulsePos = 0;
         pulseAmp = velocity * velocity * 2.0f / (float) (pulseLen * dt);  // 力積が強さだけで決まる
+        tipLen = std::max (4, (int) (0.00022 * fs / (0.6 + 0.4 * velocity)));
+        tipPos = 0;
+        highAwake = true;
+        tipAmp = kTip * skin (target) * target.hardness * target.hardness * velocity * velocity * 2.0f / (float) (tipLen * dt);
         bendEnv = velocity;
         chokeMul = 1;
         awake = true;
@@ -269,10 +323,16 @@ public:
             F = pulseAmp * 0.5f * (1.0f - std::cos ((float) (2.0 * kPi) * (pulsePos + 0.5f) / (float) pulseLen));
             ++pulsePos;
         }
+        const float body = F;  // 筒の空気には、バチ先の細かい音は伝えない
+        if (tipPos < tipLen)
+        {
+            F += tipAmp * 0.5f * (1.0f - std::cos ((float) (2.0 * kPi) * (tipPos + 0.5f) / (float) tipLen));
+            ++tipPos;
+        }
         const float b = 1.0f + bendRange * bendEnv;
         bendEnv *= bendDecay;
         if (now.shimmer > 0) shimmer (b * b);
-        if (now.tube > 0) driveTube (b * b, F * dt);
+        if (now.tube > 0) driveTube (b * b, body * dt);
         const __m256 b2 = _mm256_set1_ps (b * b), fs8 = _mm256_set1_ps (F * dt), ck = _mm256_set1_ps (chokeMul);
         __m256 au = _mm256_setzero_ps();
         for (int i = 0; i < modes; i += 8)
@@ -285,6 +345,12 @@ public:
             au = _mm256_fmadd_ps (_mm256_load_ps (phcRaw + i), _mm256_add_ps (x, v0), au);
         }
         u = 0.5f * hsum (au);
+        for (int i = kModes; highAwake && i < kModes + high; i += 8)
+        {
+            __m256 x = _mm256_mul_ps (_mm256_mul_ps (_mm256_load_ps (v + i), ck), _mm256_load_ps (c1 + i));
+            x = _mm256_fnmadd_ps (_mm256_mul_ps (_mm256_load_ps (c2 + i), b2), _mm256_load_ps (q + i), x);
+            _mm256_store_ps (v + i, _mm256_fmadd_ps (_mm256_load_ps (phs + i), fs8, x));
+        }
     }
 
     // 1 サンプルの後半: 結合の力 Fc を足して変位を進める。戻り値は収音点の速度
@@ -296,6 +362,12 @@ public:
         {
             const __m256 x = _mm256_fmadd_ps (_mm256_load_ps (phc + i), fc8, _mm256_load_ps (v + i));
             _mm256_store_ps (v + i, x);
+            _mm256_store_ps (q + i, _mm256_fmadd_ps (d, x, _mm256_load_ps (q + i)));
+            ay = _mm256_fmadd_ps (_mm256_load_ps (php + i), x, ay);
+        }
+        for (int i = kModes; highAwake && i < kModes + high; i += 8)
+        {
+            const __m256 x = _mm256_load_ps (v + i);
             _mm256_store_ps (q + i, _mm256_fmadd_ps (d, x, _mm256_load_ps (q + i)));
             ay = _mm256_fmadd_ps (_mm256_load_ps (php + i), x, ay);
         }
@@ -312,6 +384,18 @@ public:
     {
         if (pulsePos < pulseLen) return;
         float e = 0;
+        if (highAwake)
+        {
+            float h = 0;
+            for (int i = kModes; i < kModes + high; ++i) h = std::max (h, std::abs (v[i]) + std::abs (q[i]) * std::sqrt (omega2[i]));
+            e = h;
+            if (h * now.mass < 1e-5f && tipPos >= tipLen)  // 高い響きは先に消えるので、先に休ませる。起こすのは打撃だけ
+            {
+                std::fill (q + kModes, q + kAllModes, 0.0f);
+                std::fill (v + kModes, v + kAllModes, 0.0f);
+                highAwake = false;
+            }
+        }
         for (int i = 0; i < modes; ++i) e = std::max (e, std::abs (v[i]) + std::abs (q[i]) * std::sqrt (omega2[i]));
         if (now.tube > 0) for (int k = 0; k < kAir; ++k) e = std::max (e, std::abs (airV[k]) + std::abs (airQ[k]) * std::sqrt (airOmega2[k]));
         if (e * now.mass < 1e-5f && wireEnv < 1e-6f) reset();
@@ -321,11 +405,9 @@ public:
     double energy() const
     {
         double e = 0;
-        for (int i = 0; i < modes; ++i) 
-        {
-            const double o = omega2[i], w = v[i] - 0.5 * dt * o * q[i];
-            e += 0.5 * (w * w + o * (1 - 0.25 * dt * dt * o) * q[i] * q[i]);
-        }
+        auto add = [&] (int i) { const double o = omega2[i], w = v[i] - 0.5 * dt * o * q[i]; e += 0.5 * (w * w + o * (1 - 0.25 * dt * dt * o) * q[i] * q[i]); };
+        for (int i = 0; i < modes; ++i) add (i);
+        for (int i = kModes; i < kModes + high; ++i) add (i);
         if (now.tube > 0)
             for (int k = 0; k < kAir; ++k)
             {
@@ -338,7 +420,43 @@ public:
     float gainL = 1, gainR = 1;
 
 private:
-    void silence (int i) { omega2[i] = c1[i] = c2[i] = phs[i] = phc[i] = phcRaw[i] = php[i] = q[i] = v[i] = 0; for (auto& x : mixer) x[i] = 0; }
+    void silence (int i)
+    {
+        omega2[i] = c1[i] = c2[i] = phs[i] = php[i] = q[i] = v[i] = 0;
+        if (i >= kModes) return;
+        phc[i] = phcRaw[i] = 0;
+        for (auto& x : mixer) x[i] = 0;
+    }
+
+    // 皮の高い響きを足す度合い。木や金属に近づくか、Density を上げると、なめらかに消える
+    static float skin (const PadParams& p) { return std::clamp ((0.35f - p.material) / 0.15f, 0.0f, 1.0f) * std::clamp (1 - 4 * p.density, 0.0f, 1.0f); }
+
+    // 64 個のモードは最低音の 7 倍までしか届かず、太鼓だけがこもって聞こえたので、その上を補う。ほかのパッドとの結合には加えない
+    void updateHigh (float m, double top, double logTune, double loss, double s)
+    {
+        const auto& t = ModeTables::get();
+        const float amount = skin (now);
+        const int was = high;
+        high = 0;
+        if (amount > 0)
+            for (int j = 0; j < kHigh; ++j)
+            {
+                const int i = kModes + j;
+                const double lf = logTune + (1 - m) * t.highLog[j] + m * t.plateLog[kMinModes + j], f = std::exp (lf);
+                if (f > top) break;
+                const double om = 2.0 * fs * std::sin (kPi * f / fs), sig = 6.9078 / now.decay * (1.0 + loss * std::exp (1.5 * (lf - 6.907755)));
+                omega2[i] = (float) (om * om);
+                c1[i] = (float) ((1.0 - sig * dt) / (1.0 + sig * dt));
+                c2[i] = (float) (om * om * dt / (1.0 + sig * dt));
+                const float plate = m > 0 ? t.plate (kMinModes + j, 0.5 - 0.42 * now.position, 0.5 - 0.37 * now.position) : 0.0f;
+                phs[i] = (float) (s * ((1 - m) * t.high (j, 0.92 * now.position) + m * plate) / (1.0 + sig * dt));
+                // 縁を叩くと高い響きが出すぎたので、縁ほど控えめにする
+                php[i] = (float) (s * now.mass * amount * ((1 - m) * t.highPick[j] * kHighLevel * (1 - 0.6 * now.position) + m * t.pickPlate[kMinModes + j]));
+                high = j + 1;
+            }
+        for (int j = high; j < std::max (was, (high + 7) / 8 * 8); ++j) silence (kModes + j);
+        high = (high + 7) / 8 * 8;
+    }
 
     // Tube: 上を皮でふさぎ、下が開いた筒の空気の柱。基音と、その 3・5・7… 倍で鳴る。
     // 皮が押し出す空気の速さと、皮の裏の圧力は、互いに力を及ぼし合う (ジャイロ結合)。Shimmer と同じく、w を 2 本の向きの
@@ -469,8 +587,10 @@ private:
         return lpState * std::min (wireEnv, 6.0f) * now.wires * 2.0f;
     }
 
-    alignas (32) float q[kModes] {}, v[kModes] {}, c1[kModes] {}, c2[kModes] {}, omega2[kModes] {};
-    alignas (32) float phs[kModes] {}, phc[kModes] {}, phcRaw[kModes] {}, php[kModes] {};
+    alignas (32) float q[kAllModes] {}, v[kAllModes] {}, c1[kAllModes] {}, c2[kAllModes] {}, omega2[kAllModes] {};  // 前の kModes 個がふつうのモード、後ろが皮の高い響き
+    alignas (32) float phs[kAllModes] {}, php[kAllModes] {}, phc[kModes] {}, phcRaw[kModes] {};
+    static constexpr double kHighLevel = 0.6;   // 皮の高い響きの量と、バチ先の硬い当たりの量。どちらも耳で選んだ値 (2026-12-29)
+    static constexpr float kTip = 0.06f;
     static constexpr int kAir = 8;              // 空気の柱のモードの数
     static constexpr double kAirQ = 40;         // 基音の鋭さ
     static constexpr double kAirGrip = 1;       // 皮と空気の結合の、空気の減衰に対する強さ
@@ -484,14 +604,14 @@ private:
     static constexpr double kThin = 1500;           // Hz
     static constexpr float kShimmerRate = 4.8e10f;  // Shimmer 100 % で、揺れ 1 あたりの回す速さ (ラジアン/秒)
     alignas (32) float mixer[kMix][kModes] {};
-    int modes = kMinModes;
+    int modes = kMinModes, high = 0;
     PadParams now, target;
     double fs = 48000;
     float dt = 1.0f / 48000;
-    bool dirty = true;
-    int pulsePos = 0, pulseLen = 0;
+    bool dirty = true, highAwake = false;
+    int pulsePos = 0, pulseLen = 0, tipPos = 0, tipLen = 0;
     float chokeMul = 1;
-    float pulseAmp = 0, bendEnv = 0, bendRange = 0, bendDecay = 0;
+    float pulseAmp = 0, tipAmp = 0, bendEnv = 0, bendRange = 0, bendDecay = 0;
     float wireEnv = 0, wireRelease = 0, hpCoef = 0, hpState = 0, hpPrev = 0, lpCoef = 0, lpState = 0;
     std::uint32_t rng = 1;
 };
@@ -804,20 +924,20 @@ inline const std::array<PadPreset, kKitPads>& factoryKit()
         { "Crash",      49, { .tune = 52,   .material = 1,     .decay = 5,     .tone = 0.65f, .hardness = 0.9f,  .position = 0.85f, .mass = 0.5f,  .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.32f, .level = 0.8f,  .pan = -0.45f, .send = 0.7f, .react = 0.6f } },
         { "Bell",       50, { .tune = 667,  .material = 1,     .decay = 4,     .tone = 0.7f,  .hardness = 0.75f, .position = 0.1f,  .mass = 0.5f,  .bend = 0,    .wires = 0,     .level = 2.0f,     .pan = -0.3f,  .send = 1,    .react = 0.4f } },
         { "Ride",       51, { .tune = 44,   .material = 1,     .decay = 6,     .tone = 0.68f, .hardness = 1,     .position = 0.45f, .mass = 1,     .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.12f, .level = 0.35f, .pan = 0.45f,  .send = 0.6f, .react = 0.1f } },
-        // 面 B: 皮と木
-        { "Low Conga", 52, { .tune = 165, .material = 0, .decay = 0.5f, .tone = 0.35f, .hardness = 0.5f, .position = 0.3f, .mass = 0.2f, .bend = 1, .wires = 0, .density = 0, .shimmer = 0, .level = 0.91f, .pan = -0.2f, .send = 1, .react = 0.5f } },
-        { "Conga", 53, { .tune = 220, .material = 0, .decay = 0.42f, .tone = 0.38f, .hardness = 0.55f, .position = 0.35f, .mass = 0.2f, .bend = 1, .wires = 0, .density = 0, .shimmer = 0, .level = 1.02f, .pan = -0.1f, .send = 1, .react = 0.5f } },
-        { "Conga Slap", 54, { .tune = 245, .material = 0, .decay = 0.18f, .tone = 0.7f, .hardness = 0.95f, .position = 0.85f, .mass = 0.2f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 0.82f, .pan = -0.1f, .send = 1, .react = 0.5f } },
-        { "Djembe", 55, { .tune = 82, .material = 0, .decay = 0.6f, .tone = 0.35f, .hardness = 0.5f, .position = 0.12f, .mass = 0.2f, .bend = 3, .wires = 0, .density = 0, .shimmer = 0, .level = 0.52f, .pan = 0.1f, .send = 1, .react = 0.5f } },
-        { "Low Bongo", 56, { .tune = 290, .material = 0, .decay = 0.25f, .tone = 0.45f, .hardness = 0.7f, .position = 0.35f, .mass = 0.2f, .bend = 0.5f, .wires = 0, .density = 0, .shimmer = 0, .level = 1.04f, .pan = 0.25f, .send = 1, .react = 0.5f } },
-        { "High Bongo", 57, { .tune = 390, .material = 0, .decay = 0.2f, .tone = 0.5f, .hardness = 0.75f, .position = 0.4f, .mass = 0.2f, .bend = 0.5f, .wires = 0, .density = 0, .shimmer = 0, .level = 1.18f, .pan = 0.35f, .send = 1, .react = 0.5f } },
-        { "Low Timbale", 58, { .tune = 230, .material = 0.12f, .decay = 0.7f, .tone = 0.65f, .hardness = 0.9f, .position = 0.5f, .mass = 0.2f, .bend = 0.5f, .wires = 0, .density = 0, .shimmer = 0, .level = 0.38f, .pan = -0.35f, .send = 1, .react = 0.5f } },
-        { "High Timbale", 59, { .tune = 320, .material = 0.12f, .decay = 0.55f, .tone = 0.68f, .hardness = 0.9f, .position = 0.5f, .mass = 0.2f, .bend = 0.5f, .wires = 0, .density = 0, .shimmer = 0, .level = 0.51f, .pan = -0.45f, .send = 1, .react = 0.5f } },
-        { "Frame Drum", 60, { .tune = 110, .material = 0, .decay = 0.9f, .tone = 0.4f, .hardness = 0.45f, .position = 0.6f, .mass = 0.2f, .bend = 1, .wires = 0.12f, .density = 0, .shimmer = 0, .level = 0.54f, .pan = 0.15f, .send = 1, .react = 0.5f } },
-        { "Tabla", 61, { .tune = 262, .material = 0.05f, .decay = 0.8f, .tone = 0.3f, .hardness = 0.6f, .position = 0.25f, .mass = 0.2f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .level = 1.00f, .pan = -0.15f, .send = 1, .react = 0.5f } },
-        { "Low Log", 62, { .tune = 320, .material = 0.5f, .decay = 0.25f, .tone = 0.4f, .hardness = 0.65f, .position = 0.35f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 2.08f, .pan = 0.3f, .send = 0.8f, .react = 0.3f } },
-        { "High Log", 63, { .tune = 480, .material = 0.5f, .decay = 0.2f, .tone = 0.42f, .hardness = 0.65f, .position = 0.35f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 2.65f, .pan = 0.4f, .send = 0.8f, .react = 0.3f } },
-        { "Temple Block", 64, { .tune = 620, .material = 0.4f, .decay = 0.16f, .tone = 0.45f, .hardness = 0.7f, .position = 0.3f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 3.04f, .pan = -0.3f, .send = 0.8f, .react = 0.3f } },
+        // 面 B: 皮と木。胴の鳴りは Tube で少しだけ足す (量は耳での好みから。Frame Drum の 31 % が基準)
+        { "Low Conga", 52, { .tune = 165, .material = 0, .decay = 0.5f, .tone = 0.35f, .hardness = 0.5f, .position = 0.3f, .mass = 0.2f, .bend = 1, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.3f, .level = 0.91f, .pan = -0.2f, .send = 1, .react = 0.5f } },
+        { "Conga", 53, { .tune = 220, .material = 0, .decay = 0.42f, .tone = 0.38f, .hardness = 0.55f, .position = 0.35f, .mass = 0.2f, .bend = 1, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.3f, .level = 1.02f, .pan = -0.1f, .send = 1, .react = 0.5f } },
+        { "Conga Slap", 54, { .tune = 245, .material = 0, .decay = 0.18f, .tone = 0.7f, .hardness = 0.95f, .position = 0.85f, .mass = 0.2f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.15f, .level = 0.82f, .pan = -0.1f, .send = 1, .react = 0.5f } },
+        { "Djembe", 55, { .tune = 82, .material = 0, .decay = 0.6f, .tone = 0.35f, .hardness = 0.5f, .position = 0.12f, .mass = 0.2f, .bend = 3, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.4f, .level = 0.52f, .pan = 0.1f, .send = 1, .react = 0.5f } },
+        { "Low Bongo", 56, { .tune = 290, .material = 0, .decay = 0.25f, .tone = 0.45f, .hardness = 0.7f, .position = 0.35f, .mass = 0.2f, .bend = 0.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.27f, .level = 1.04f, .pan = 0.25f, .send = 1, .react = 0.5f } },
+        { "High Bongo", 57, { .tune = 390, .material = 0, .decay = 0.2f, .tone = 0.5f, .hardness = 0.75f, .position = 0.4f, .mass = 0.2f, .bend = 0.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.27f, .level = 1.18f, .pan = 0.35f, .send = 1, .react = 0.5f } },
+        { "Low Timbale", 58, { .tune = 230, .material = 0.12f, .decay = 0.7f, .tone = 0.65f, .hardness = 0.9f, .position = 0.5f, .mass = 0.2f, .bend = 0.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.25f, .level = 0.38f, .pan = -0.35f, .send = 1, .react = 0.5f } },
+        { "High Timbale", 59, { .tune = 320, .material = 0.12f, .decay = 0.55f, .tone = 0.68f, .hardness = 0.9f, .position = 0.5f, .mass = 0.2f, .bend = 0.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.25f, .level = 0.51f, .pan = -0.45f, .send = 1, .react = 0.5f } },
+        { "Frame Drum", 60, { .tune = 110, .material = 0, .decay = 0.9f, .tone = 0.4f, .hardness = 0.45f, .position = 0.6f, .mass = 0.2f, .bend = 1, .wires = 0.12f, .density = 0, .shimmer = 0, .tube = 0.31f, .level = 0.54f, .pan = 0.15f, .send = 1, .react = 0.5f } },
+        { "Tabla", 61, { .tune = 262, .material = 0.05f, .decay = 0.8f, .tone = 0.3f, .hardness = 0.6f, .position = 0.25f, .mass = 0.2f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.35f, .level = 1.00f, .pan = -0.15f, .send = 1, .react = 0.5f } },
+        { "Low Log", 62, { .tune = 320, .material = 0.5f, .decay = 0.25f, .tone = 0.4f, .hardness = 0.65f, .position = 0.35f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.22f, .level = 2.08f, .pan = 0.3f, .send = 0.8f, .react = 0.3f } },
+        { "High Log", 63, { .tune = 480, .material = 0.5f, .decay = 0.2f, .tone = 0.42f, .hardness = 0.65f, .position = 0.35f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.22f, .level = 2.65f, .pan = 0.4f, .send = 0.8f, .react = 0.3f } },
+        { "Temple Block", 64, { .tune = 620, .material = 0.4f, .decay = 0.16f, .tone = 0.45f, .hardness = 0.7f, .position = 0.3f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.2f, .level = 3.04f, .pan = -0.3f, .send = 0.8f, .react = 0.3f } },
         { "Clave", 65, { .tune = 1750, .material = 0.35f, .decay = 0.1f, .tone = 0.6f, .hardness = 0.85f, .position = 0.3f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 0, .shimmer = 0, .level = 3.89f, .pan = 0.2f, .send = 0.8f, .react = 0.2f } },
         { "Shaker", 66, { .tune = 240, .material = 1, .decay = 0.07f, .tone = 1, .hardness = 0.8f, .position = 0.5f, .mass = 0.6f, .bend = 0, .wires = 0, .density = 1, .shimmer = 1, .level = 3.89f, .pan = -0.4f, .send = 0.2f, .react = 0 } },
         { "Tambourine", 67, { .tune = 300, .material = 1, .decay = 0.35f, .tone = 1, .hardness = 1, .position = 0.7f, .mass = 0.5f, .bend = 0, .wires = 0.15f, .density = 1, .shimmer = 0.8f, .level = 1.20f, .pan = 0.4f, .send = 0.3f, .react = 0 } },
@@ -843,7 +963,7 @@ inline const std::array<PadPreset, kKitPads>& factoryKit()
         // Long Tube は昔の低音用の 4 本 (810・733・667・607 mm)。ゴングバスの音程と、余韻や硬さは推定
         { "Gong Bass", 84, { .tune = 50, .material = 0, .decay = 1.9f, .tone = 0.3f, .hardness = 0.5f, .position = 0.25f, .mass = 0.35f, .bend = 5, .wires = 0, .density = 0, .shimmer = 0, .level = 0.76f, .pan = 0, .send = 1, .react = 1 } },
         { "Gong Bass High", 85, { .tune = 63, .material = 0, .decay = 1.6f, .tone = 0.32f, .hardness = 0.55f, .position = 0.25f, .mass = 0.35f, .bend = 4, .wires = 0, .density = 0, .shimmer = 0, .level = 0.80f, .pan = 0.1f, .send = 1, .react = 1 } },
-        { "Gong Bass Edge", 86, { .tune = 50, .material = 0, .decay = 1.7f, .tone = 0.45f, .hardness = 0.75f, .position = 0.72f, .mass = 0.35f, .bend = 3, .wires = 0, .density = 0, .shimmer = 0, .level = 0.77f, .pan = -0.1f, .send = 1, .react = 0.8f } },
+        { "Gong Bass Edge", 86, { .tune = 50, .material = 0, .decay = 1.7f, .tone = 0.45f, .hardness = 0.75f, .position = 0.72f, .mass = 0.35f, .bend = 3, .wires = 0, .density = 0, .shimmer = 0, .level = 0.55f, .pan = -0.1f, .send = 1, .react = 0.8f } },
         { "Gong Bass Mallet", 87, { .tune = 50, .material = 0, .decay = 2.4f, .tone = 0.2f, .hardness = 0.18f, .position = 0.18f, .mass = 0.35f, .bend = 3, .wires = 0, .density = 0, .shimmer = 0, .level = 1.54f, .pan = 0, .send = 1, .react = 1 } },
         { "Tube Tom 1", 88, { .tune = 132.6f, .material = 0, .decay = 0.85f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 0.64f, .pan = -0.5f, .send = 1, .react = 0.6f } },
         { "Tube Tom 2", 89, { .tune = 147.2f, .material = 0, .decay = 0.8f, .tone = 0.28f, .hardness = 0.65f, .position = 0.18f, .mass = 0.45f, .bend = 1.5f, .wires = 0, .density = 0, .shimmer = 0, .tube = 0.85f, .level = 0.70f, .pan = -0.36f, .send = 1, .react = 0.6f } },
