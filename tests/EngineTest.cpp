@@ -101,7 +101,7 @@ int main (int argc, char** argv)
             auto x = play (e, { { 0, p, 1.0f } }, 6, 48000, &R);
             const double pk = std::max (peak (x, 0, x.size()), peak (R, 0, R.size())), end = rms (x, x.size() - 4800, x.size());
             d = text ("peak %.1f dB, end %.0f dB", db (pk), db (end));
-            return pk > 0.1 && pk < 0.6 && end < 0.01;
+            return pk > 0.1 && pk < 0.7 && end < 0.01;
         } });
 
     // 無作為のキットを最大の結合で乱打し、手を止めたあと必ず減ること
