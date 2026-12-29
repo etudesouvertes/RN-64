@@ -10,6 +10,7 @@ VEL = {'!': .97, '': .74, ',': .5, ';': .27}
 TOKEN = re.compile(r'([*%]?)([a-zA-Z]\d?)([!,;]?)(=?)$')
 
 class Solo:
+    note, feet, players = NOTE, FEET, ''
     def __init__(s, seed):
         s.t, s.ev, s.cmd, s.rnd, s.bars, s.feel = 0.0, [], [], random.Random(seed), [], (0, 0, .003)
     def put(s, t, name, v, foot=False):
@@ -27,7 +28,7 @@ class Solo:
                 b = beats * i / len(toks); at = s.t + when(b); slot = when(b + beats / len(toks)) - when(b); gain = g0 + (g1 - g0) * i / len(toks)
                 if tok == '.': continue
                 for one in tok.split('+'):
-                    m = TOKEN.match(one); assert m and m[2] in NOTE, (one, text)
+                    m = TOKEN.match(one); assert m and m[2] in s.note or any(w + m[2] in s.note for w in s.players), (one, text)
                     pre, name, dyn, dbl = m.groups(); v = VEL[dyn] * gain
                     if pre == '*': s.put(at - .030, name, v * .38)
                     if pre == '%': s.put(at - .085, name, v * .3); s.put(at - .043, name, v * .36)

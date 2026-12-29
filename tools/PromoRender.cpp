@@ -1,4 +1,5 @@
 // 紹介動画の書き出し: 台本どおりに本物の RN-64 を鳴らし、各パッドの揺れを使って画面を描く。tools/make_promo.py から使う。
+// 奏者は 2 人まで (hit の手の番号 0〜2 が 1 人目、3〜5 が 2 人目)。
 // 使い方: PromoRender <台本> audio <出力フォルダー>          audio.f32 (48 kHz、ステレオ) と motion.f32 (コマごとの 64 パッドの揺れ)
 //         PromoRender <台本> frames <出力フォルダー> <始め> <終わり> [間隔]   コマ (1920×1080 BGR) を標準出力へ
 // 画面は 2 種類: cam = 64 パッドの輪とドラムセットの立体図、ui = 本物のプラグイン画面に寄ったもの
@@ -29,15 +30,17 @@ V unit (V a) { return a * (1 / std::sqrt (std::max (1e-9f, dot (a, a)))); }
 V mix (V a, V b, float k) { return a + (b - a) * k; }
 float ease (double x) { x = std::clamp (x, 0.0, 1.0); return (float) (x * x * (3 - 2 * x)); }
 
-struct Hit { double t; int pad; float vel; int hand; };             // hand: 0 右、1 左、2 足
+struct Hit { double t; int pad; float vel; int hand; };             // hand: 0 右、1 左、2 足。2 人目は +3
 struct Ramp { double t0, t1; juce::String id; float to, from = 0; };
 struct Shot { double t; bool ui; std::array<float, 12> c; int pad; std::string view; };
 struct Morph { double t0, t1; int kit; };
 struct Place { bool on = false; V c, n { 0, 0, 1 }; float r = 0.075f, depth = 0; int kind = 2; };  // kind: 0 太鼓、1 シンバル、2 輪だけ
+struct Seat { V at; float turn = 0; };                              // 奏者の場所と向き (度。0 = +y、90 = +x)
 struct Script
 {
     std::vector<Hit> hits; std::vector<Ramp> ramps; std::vector<Shot> shots; std::vector<Morph> morphs; std::vector<std::pair<double, int>> styles, rooms;
-    std::vector<Morph> bare; std::vector<std::pair<int, int>> loads; std::array<std::array<Place, N>, 3> place; double end = 0;
+    std::vector<Morph> bare; std::vector<std::pair<int, int>> loads, chokes; std::array<std::array<Place, N>, 3> place; double end = 0;
+    std::array<std::array<Seat, 2>, 3> seat {}; std::array<bool, N> cool {}; int players = 1; float ring = 2.15f;
 };
 
 Script read (const char* path)
@@ -54,6 +57,10 @@ Script read (const char* path)
         else if (c == "bare") { double d; int k; i >> d >> k; s.bare.push_back ({ t, t + d, k }); }
         else if (c == "style") { int k; i >> k; s.styles.push_back ({ t, k }); }
         else if (c == "load") { int a, b; i >> a >> b; s.loads.push_back ({ a, b }); }
+        else if (c == "choke") { int g; i >> g; s.chokes.push_back ({ (int) t, g }); }
+        else if (c == "cool") s.cool[(size_t) t] = true;  // 青く光らせるパッド (2 人目)
+        else if (c == "ring") s.ring = (float) t;
+        else if (c == "seat") { int d; i >> d; auto& q = s.seat[(size_t) t][(size_t) d]; i >> q.at.x >> q.at.y >> q.turn; s.players = std::max (s.players, d + 1); }
         else if (c == "end") s.end = t;
         else if (c == "place") { int k = (int) t, p; i >> p; auto& q = s.place[(size_t) k][(size_t) p]; q.on = true; i >> q.c.x >> q.c.y >> q.c.z >> q.r >> q.n.x >> q.n.y >> q.n.z >> q.kind >> q.depth; q.n = unit (q.n); }
         else { std::fprintf (stderr, "? %s\n", line.c_str()); std::exit (1); }
@@ -67,6 +74,7 @@ struct Params
     Params (RN64Processor& pr, Script& sc) : p (pr), s (sc)
     {
         for (auto [a, b] : s.loads) p.loadFactoryPad (a, b);
+        for (auto [a, g] : s.chokes) p.setPadChoke (a, g);
         for (auto& r : s.ramps)
         {
             auto* q = p.apvts.getParameter (r.id);
@@ -222,13 +230,14 @@ struct Scene
     Script& s; const std::vector<float>& motion; Canvas& cv; Shapes shapes;
     V eye, right, up, fwd; float focal = 1;
     std::array<Place, N> now;
-    static constexpr V kInkC { 0.80f, 0.86f, 0.92f }, kGlowC { 1.0f, 0.46f, 0.13f }, kBrass { 1.0f, 0.78f, 0.42f };
+    static constexpr V kInkC { 0.80f, 0.86f, 0.92f }, kGlowC { 1.0f, 0.46f, 0.13f }, kBrass { 1.0f, 0.78f, 0.42f }, kCool { 0.16f, 0.58f, 1.0f }, kSteel { 0.52f, 0.82f, 1.0f };
+    std::array<Seat, 2> seats {};
 
     std::array<float, 3> project (V p) const { p = p - eye; const float d = std::max (0.05f, dot (p, fwd)); return { W * 0.5f + focal * dot (p, right) / d, H * 0.5f - focal * dot (p, up) / d, d }; }
     void line3 (V a, V b, V k, float w) { if (dot (a - eye, fwd) < 0.1f || dot (b - eye, fwd) < 0.1f) return; auto p = project (a), q = project (b); cv.line (p[0], p[1], q[0], q[1], k, w); }
 
-    static V home (int i) { const float a = 2 * PI * ((float) i + 0.5f) / N; return { 2.15f * std::sin (a), 0.65f + 2.15f * std::cos (a), 0 }; }
-    Place at (int kit, int i) const { auto p = s.place[(size_t) kit][(size_t) i]; if (! p.on) { p = {}; p.c = home (i); } return p; }
+    V home (int i) const { const float a = 2 * PI * ((float) i + 0.5f) / N; return { s.ring * std::sin (a), 0.65f + s.ring * std::cos (a), 0 }; }
+    Place at (int kit, int i) const { auto p = s.place[(size_t) kit][(size_t) i]; if (! p.on) { p = {}; p.c = home (i); p.r *= s.ring / 2.15f; } return p; }
     void layout (double t)
     {
         for (int i = 0; i < N; ++i)
@@ -243,6 +252,17 @@ struct Scene
             };
             for (auto& m : s.morphs) { if (t >= m.t0) p = blend (at (kit, i), at (m.kit, i), m.t0, m.t1); kit = m.kit; if (t < m.t1) break; }
             now[(size_t) i] = p;
+        }
+    }
+    void seating (double t)
+    {
+        int kit = 0; seats = s.seat[0];
+        for (auto& m : s.morphs)
+        {
+            if (t < m.t0) break;
+            const float e = ease ((t - m.t0) / (m.t1 - m.t0));
+            for (size_t d = 0; d < 2; ++d) { auto &a = s.seat[(size_t) kit][d], &b = s.seat[(size_t) m.kit][d]; seats[d] = { mix (a.at, b.at, e), a.turn + (b.turn - a.turn) * e }; }
+            kit = m.kit;
         }
     }
     float level (int frame, int pad) const { const size_t q = (size_t) std::clamp (frame, 0, (int) (motion.size() / N) - 1) * N + (size_t) pad; return motion[q] / 6.0f; }
@@ -262,8 +282,8 @@ struct Scene
             const float u = ((float) x / W - 0.5f) * 1.5f, v = ((float) y / H - 0.55f) * 1.5f, a = 0.35f + 0.95f * std::exp (-2.2f * (u * u + v * v)); float* p = &cv.c[(size_t) (y * W + x) * 3];
             p[0] = bg.z * a; p[1] = bg.y * a; p[2] = bg.x * a;
         }
-        layout (t);
-        for (int j = 0; j < 180; ++j) { auto w = [] (int m) { const float a = 2 * PI * (float) m / 180; return V { 2.15f * std::sin (a), 0.65f + 2.15f * std::cos (a), 0 }; }; line3 (w (j), w (j + 1), kInkC * 0.055f, 1.2f); }
+        layout (t); seating (t);
+        for (int j = 0; j < 180; ++j) { auto w = [&] (int m) { const float a = 2 * PI * (float) m / 180; return V { s.ring * std::sin (a), 0.65f + s.ring * std::cos (a), 0 }; }; line3 (w (j), w (j + 1), kInkC * 0.055f, 1.2f); }
 
         // 最後に叩かれた時刻と強さ
         std::array<double, N> last; last.fill (-9); std::array<float, N> vel {};
@@ -294,7 +314,7 @@ struct Scene
                 for (int i = 1; i <= 20; ++i)
                 {
                     const float u = (float) i / 20; const V x = p * ((1 - u) * (1 - u)) + m * (2 * u * (1 - u)) + q * (u * u);
-                    const float d = (u - head) * 5; line3 (before, x, kGlowC * (amount * (0.35f + 1.6f * std::exp (-d * d))), 1.3f); before = x;
+                    const float d = (u - head) * 5; line3 (before, x, (s.cool[(size_t) a] ? kCool : kGlowC) * (amount * (0.35f + 1.6f * std::exp (-d * d))), 1.3f); before = x;
                 }
             }
         }
@@ -304,7 +324,7 @@ struct Scene
     {
         const auto& p = now[(size_t) i]; const float amp = std::min (1.5f, level (frame, i)), g = std::clamp (1 + std::log10 (std::max (1e-6f, amp)) / 3, 0.0f, 1.0f);
         const float since = (float) (t - hitAt), flash = since >= 0 ? hitVel * std::exp (-since / 0.09f) : 0.0f;
-        const bool metal = p.kind == 1; const float nearness = std::clamp (3.4f / std::max (1.0f, dot (p.c - eye, fwd)), 0.45f, 1.5f);
+        const bool metal = p.kind == 1; const float nearness = std::clamp (3.4f * s.ring / 2.15f / std::max (1.0f, dot (p.c - eye, fwd)), 0.45f, 1.5f);
         V n = p.n;
         if (metal && since >= 0) n = unit (n + V { 0.0f, 1, 0 } * (0.28f * hitVel * std::exp (-since / 0.7f) * std::sin (since * 13)));  // 叩かれたシンバルの傾き
         const V u = unit (cross (std::abs (n.x) < 0.9f ? V { 1, 0, 0 } : V { 0, 0, 1 }, n)), v = cross (n, u);
@@ -319,7 +339,7 @@ struct Scene
             else for (int k = 0; k < 4; ++k) z += m[(size_t) k] * shapes.z[k][q][j];
             return p.c + u * (rr * std::cos (a)) + v * (rr * std::sin (a)) + n * z;
         };
-        const V base = metal ? kBrass : kInkC;
+        const bool cool = s.cool[(size_t) i]; const V glow = cool ? kCool : kGlowC, brass = cool ? kSteel : kBrass, base = metal ? brass : kInkC;
         if (p.depth > 0.001f)  // 胴
         {
             const float ink = 0.13f * nearness; std::vector<std::array<float, 2>> quad (4);
@@ -328,15 +348,15 @@ struct Scene
                 {
                     const V a = point (rings, j), b = point (rings, j + 2), c = a - n * p.depth, d = b - n * p.depth, out = unit (a - p.c);
                     if ((dot (out, eye - a) > 0) != (pass == 1)) continue;
-                    if (pass == 1) { size_t k = 0; for (auto& x : { a, b, d, c }) { auto s2 = project (x); quad[k++] = { s2[0], s2[1] }; } cv.fill (quad, V { 0.020f, 0.024f, 0.030f } + kGlowC * (0.05f * g * g), 0.93f); }
+                    if (pass == 1) { size_t k = 0; for (auto& x : { a, b, d, c }) { auto s2 = project (x); quad[k++] = { s2[0], s2[1] }; } cv.fill (quad, V { 0.020f, 0.024f, 0.030f } + glow * (0.05f * g * g), 0.93f); }
                     line3 (c, d, base * (ink * (pass ? 1.2f : 0.35f)), 1.4f);
                     if (j % 10 == 0) line3 (a, c, base * (ink * (pass ? 0.8f : 0.2f)), 1.2f);
                 }
         }
         std::vector<std::array<float, 2>> disc; disc.reserve (SEG); for (int j = 0; j < SEG; ++j) { auto x = project (point (rings, j)); disc.push_back ({ x[0], x[1] }); }
-        const V heat = metal ? mix (kGlowC, kBrass, 0.6f) : kGlowC;
+        const V heat = metal ? mix (glow, brass, 0.6f) : glow;
         cv.fill (disc, V { 0.016f, 0.019f, 0.024f } + heat * (0.20f * g * g + 0.30f * flash), p.kind == 2 && p.on ? 0.0f : metal ? 0.72f : 0.9f);
-        const float rest = (p.on ? 0.20f : 0.12f) * nearness; const V hot = heat * (nearness * (0.95f * g * g + 0.9f * flash)) + V { 1, 0.85f, 0.7f } * (0.5f * flash);
+        const float rest = (p.on ? 0.20f : 0.12f) * nearness; const V hot = heat * (nearness * (0.95f * g * g + 0.9f * flash)) + (cool ? V { 0.7f, 0.88f, 1 } : V { 1, 0.85f, 0.7f }) * (0.5f * flash);
         for (int r = 1; r <= rings; ++r)
         {
             const bool rim = r == rings; const V k = rim ? base * (rest * 1.9f) + hot * 1.15f : base * (rest * 0.42f) + hot * (metal ? 0.38f : 0.5f);
@@ -350,7 +370,7 @@ struct Scene
         if (since >= 0 && since < 0.25f && p.r > 0.06f && p.on)
         {
             const float rr = p.r * (0.25f + 3.4f * since), a = hitVel * (1 - since / 0.25f); V before = p.c + n * 0.012f + u * rr;
-            if (rr < p.r * 1.25f) for (int j = 1; j <= 40; ++j) { const float x = 2 * PI * (float) j / 40; const V b = p.c + n * 0.012f + u * (rr * std::cos (x)) + v * (rr * std::sin (x)); line3 (before, b, V { 1, 0.8f, 0.6f } * (0.9f * a * a), 2.0f); before = b; }
+            if (rr < p.r * 1.25f) for (int j = 1; j <= 40; ++j) { const float x = 2 * PI * (float) j / 40; const V b = p.c + n * 0.012f + u * (rr * std::cos (x)) + v * (rr * std::sin (x)); line3 (before, b, (cool ? V { 0.6f, 0.82f, 1 } : V { 1, 0.8f, 0.6f }) * (0.9f * a * a), 2.0f); before = b; }
         }
     }
 
@@ -358,11 +378,13 @@ struct Scene
     void sticks (double t)
     {
         float bare = 0; for (auto& b : s.bare) if (t >= b.t0) bare = b.kit ? ease ((t - b.t0) / (b.t1 - b.t0)) : 1 - ease ((t - b.t0) / (b.t1 - b.t0));
-        for (int hand = 0; hand < 2; ++hand)
+        for (int limb = 0; limb < 2 * s.players; ++limb)
         {
-            const Hit *a = nullptr, *b = nullptr; for (auto& h : s.hits) if (h.hand == hand) { if (h.t <= t) a = &h; else { b = &h; break; } }
-            const float side = hand == 0 ? 1.0f : -1.0f; const V rest { 0.32f * side, 0.18f, 0.95f }, shoulder { 0.24f * side, -0.35f, 1.35f };
-            auto spot = [&] (const Hit* h) { if (! h) return rest; const auto& p = now[(size_t) h->pad]; const bool edge = p.kind == 1; V to = shoulder - p.c; to = to - p.n * dot (to, p.n); return p.c + p.n * 0.015f + unit (to) * (p.r * (edge ? 0.72f : 0.22f)) + V { 0.035f * side, 0, 0 }; };
+            const int hand = limb % 2, who = limb / 2; const auto& seat = seats[(size_t) who]; const float turn = seat.turn * PI / 180, cs = std::cos (turn), sn = std::sin (turn);
+            auto world = [&] (V p) { return seat.at + V { p.x * cs + p.y * sn, p.y * cs - p.x * sn, p.z }; };
+            const Hit *a = nullptr, *b = nullptr; for (auto& h : s.hits) if (h.hand == hand + 3 * who) { if (h.t <= t) a = &h; else { b = &h; break; } }
+            const float side = hand == 0 ? 1.0f : -1.0f; const V rest = world ({ 0.32f * side, 0.18f, 0.95f }), shoulder = world ({ 0.24f * side, -0.35f, 1.35f }), aside = world ({ 0.035f * side, 0, 0 }) - seat.at, elbow = world ({ 0.24f * side + 0.12f * side, -0.25f, 1.0f });
+            auto spot = [&] (const Hit* h) { if (! h) return rest; const auto& p = now[(size_t) h->pad]; const bool edge = p.kind == 1; V to = shoulder - p.c; to = to - p.n * dot (to, p.n); return p.c + p.n * 0.015f + unit (to) * (p.r * (edge ? 0.72f : 0.22f)) + aside; };
             auto tip = [&] (double at)
             {
                 const double t0 = a ? a->t : (b ? b->t - 1.2 : 0), t1 = b ? b->t : t0 + 1.4; const float gap = (float) (t1 - t0), x = (float) std::clamp ((at - t0) / std::max (0.02, t1 - t0), 0.0, 1.0);
@@ -371,7 +393,7 @@ struct Scene
             };
             for (int k = 7; k >= 0; --k)
             {
-                const double at = std::max (t - k * 0.0045, a ? a->t : t - k * 0.0045); const V p = tip (at), dir = unit (shoulder + V { 0.12f * side, 0.1f, -0.35f } - p); const float light = k == 0 ? 1.0f : 0.16f * (1 - (float) k / 8);
+                const double at = std::max (t - k * 0.0045, a ? a->t : t - k * 0.0045); const V p = tip (at), dir = unit (elbow - p); const float light = k == 0 ? 1.0f : 0.16f * (1 - (float) k / 8);
                 line3 (p, p + dir * (0.42f - 0.34f * bare), V { 0.95f, 0.92f, 0.86f } * (light * 0.8f), 3.4f + 6 * bare);
                 if (k == 0) { auto q = project (p); cv.glow (q[0], q[1], (16 + 26 * bare) * 3 / q[2], V { 1, 0.9f, 0.75f } * 0.8f); }
             }

@@ -1,11 +1,12 @@
 # RN-64 の紹介動画を作る: promo_solo.py の演奏を台本にし、RN64PromoRender で本物の音と画面を書き出し、ffmpeg で MP4 にまとめる。
-# 使い方: python tools/make_promo.py short|long <出力フォルダー> [--audio | --stills <秒ごと>] [--jobs N]
+# duet は、2 人の奏者のデュオ (promo_duet.py)。
+# 使い方: python tools/make_promo.py short|long|duet <出力フォルダー> [--audio | --stills <秒ごと>] [--jobs N]
 import argparse, os, shutil, subprocess, sys, wave
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from scipy.ndimage import maximum_filter1d, uniform_filter1d
 from scipy.signal import resample_poly
-from promo_solo import solo, NOTE, FEET
+from promo_solo import solo
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = os.path.join(ROOT, 'build', 'Release', 'RN64PromoRender.exe')
 FPS, SR, LOW = 60, 48000, getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
@@ -28,19 +29,25 @@ KITS = [
          C=cym(.42, 1.20, 1.30, .22), c=cym(-.34, 1.24, 1.32, .23), z=cym(.04, 1.26, 1.22, .12), Z=cym(1.02, .80, 1.18, .24), d=cym(.98, .52, 1.04, .27), b=cym(.98, .52, 1.07, .07), g=cym(0, 2.0, 1.5, .55, FRONT))]
 
 def hands(s):
-    """打点ごとに、右手・左手を割り当てる。近い手・休んでいた手を選び、速い連打は交互にする"""
-    kit = 0; pos = [np.array([.32, .18, .95]), np.array([-.32, .18, .95])]; last = [-9., -9.]; out = []; fast = [9, 9]
-    marks = [(-1, 0), (s.marks[1], 1), (s.marks[2], 2)]; i = 0; ev = s.ev
+    """打点ごとに、右手・左手を割り当てる。近い手・休んでいた手を選び、速い連打は交互にする。奏者が 2 人なら別々に"""
+    if s.players:
+        out = []
+        for w in s.players: out += one_player(s, [e for e in s.ev if e[1][0] == w], s.timeline[w], w, 3 * s.players.index(w))
+        return sorted(out, key=lambda q: q[0][0])
+    return sorted(one_player(s, s.ev, [(-1, KITS[0]), (s.marks[1], KITS[1]), (s.marks[2], KITS[2])], '', 0), key=lambda q: q[0][0])
+
+def one_player(s, ev, kits, who, shift):
+    pos = [np.array([.32, .18, .95]), np.array([-.32, .18, .95])]; last = [-9., -9.]; out = []; fast = [9, 9]; i = crowd = tight = 0
     def where(n, t):
-        k = [k for m, k in marks if t >= m][-1]
-        for j in (k, 1, 2, 0):
-            if n in KITS[j]: return np.array(KITS[j][n][:3])
+        k = [k for m, k in kits if t >= m][-1]; n = n[len(who):]
+        for j in [k] + [kits[q][1] for q in (1, 2, 0) if q < len(kits)]:
+            if n in j: return np.array(j[n][:3])
         return np.array([0, .5, .7])
     while i < len(ev):
         j = i
         while j < len(ev) and ev[j][0] - ev[i][0] < .022: j += 1
-        group = [e for e in ev[i:j] if e[1] not in FEET]
-        out += [(e, 2) for e in ev[i:j] if e[1] in FEET]
+        group = [e for e in ev[i:j] if e[1] not in s.feet]; crowd += len(group) > 2
+        out += [(e, 2 + shift) for e in ev[i:j] if e[1] in s.feet]
         def cost(h, e):
             p = where(e[1], e[0]); gap = max(.02, e[0] - last[h])
             return np.linalg.norm(p - pos[h]) / min(gap, .5) * .35 + max(0, .16 - gap) * 60 + max(0, (-p[0] if h == 0 else p[0]) - .25) * 1.2 + (0 if h == 0 else .08)
@@ -48,16 +55,19 @@ def hands(s):
             a, b = group; pick = [(a, 0), (b, 1)] if cost(0, a) + cost(1, b) <= cost(0, b) + cost(1, a) else [(b, 0), (a, 1)]
         else: pick = [(e, 0 if cost(0, e) <= cost(1, e) else 1) for e in group]
         for e, h in pick:
-            if e[0] - last[h] > .02: fast[h] = min(fast[h], e[0] - last[h])
-            pos[h] = where(e[1], e[0]); last[h] = e[0]; out.append((e, h))
+            if e[0] - last[h] > .02: fast[h] = min(fast[h], e[0] - last[h]); tight += e[0] - last[h] < .075
+            pos[h] = where(e[1], e[0]); last[h] = e[0]; out.append((e, h + shift))
         i = j
-    print('fastest same-hand interval: right %.0f ms, left %.0f ms' % (fast[0] * 1e3, fast[1] * 1e3))
-    return sorted(out, key=lambda q: q[0][0])
+    print('%s fastest same-hand interval: right %.0f ms, left %.0f ms (%d under 75 ms), more than two hands: %d' % (who, fast[0] * 1e3, fast[1] * 1e3, tight, crowd))
+    return out
 
 def write_script(s, path):
-    rows = [f'place {k} {NOTE[n] - 36} {x} {y} {z} {r} {a[0]:g} {a[1]:g} {a[2]:g} {kind} {d}' for k, kit in enumerate(KITS) for n, (x, y, z, r, a, kind, d) in kit.items()]
-    rows += ['{} {:.5f} {}'.format(c.split(' ', 1)[0], max(0, t), c.split(' ', 1)[1]) for t, c in sorted(s.cmd, key=lambda q: q[0])]
-    rows += [f'on {e[0]:.5f} {NOTE[e[1]] - 36} {e[2]:.3f} {h}' for e, h in hands(s)] + [f'end {s.end:.4f}']
+    kits = s.kits if s.players else KITS
+    rows = [f'place {k} {s.note[n] - 36} {x} {y} {z} {r} {a[0]:g} {a[1]:g} {a[2]:g} {kind} {d}' for k, kit in enumerate(kits) for n, (x, y, z, r, a, kind, d) in kit.items()]
+    if s.players:
+        rows += ['ring 3.4'] + [f'seat {k} {i} {q[w][0]} {q[w][1]} {q[w][2]}' for k, q in enumerate(s.seats) for i, w in enumerate(s.players)] + [f'cool {p}' for p in range(32, 64)]
+    rows += [c if c.startswith('choke') else '{} {:.5f} {}'.format(c.split(' ', 1)[0], max(0, t), c.split(' ', 1)[1]) for t, c in sorted(s.cmd, key=lambda q: q[0])]
+    rows += [f'on {e[0]:.5f} {s.note[e[1]] - 36} {e[2]:.3f} {h}' for e, h in hands(s)] + [f'end {s.end:.4f}']
     open(path, 'w', encoding='utf-8').write('\n'.join(rows) + '\n')
 
 def master(x, s, target=-17.0):
@@ -72,7 +82,7 @@ def master(x, s, target=-17.0):
     fade = int(1.4 * SR); y[-fade:] *= np.cos(np.linspace(0, np.pi / 2, fade))[:, None] ** 2
     print('loudness raw %.1f -> %.1f LUFS, limiter: max %.1f dB, working %.1f %% of the time (>1 dB)' % (lufs, loudness(y), 20 * np.log10(g.min()), 100 * (g < .89).mean()))
     m = [0] + s.marks[1:] + [s.end]
-    print('per drummer LUFS', [round(loudness(y[int(a * SR):int(b * SR)]), 1) for a, b in zip(m, m[1:])])
+    print('per part LUFS', [round(loudness(y[int(a * SR):int(b * SR)]), 1) for a, b in zip(m, m[1:])])
     return y
 
 def loudness(x):  # ITU-R BS.1770 (48 kHz)
@@ -82,13 +92,15 @@ def loudness(x):  # ITU-R BS.1770 (48 kHz)
     p2 = p[L > -70]; r = -.691 + 10 * np.log10(p2.mean()) - 10; return -.691 + 10 * np.log10(p[(L > -70) & (L > r)].mean())
 
 def main():
-    a = argparse.ArgumentParser(); a.add_argument('which', choices=['short', 'long']); a.add_argument('out'); a.add_argument('--audio', action='store_true'); a.add_argument('--stills', type=float); a.add_argument('--jobs', type=int, default=12); a = a.parse_args()
+    a = argparse.ArgumentParser(); a.add_argument('which', choices=['short', 'long', 'duet']); a.add_argument('out'); a.add_argument('--audio', action='store_true'); a.add_argument('--stills', type=float); a.add_argument('--jobs', type=int, default=12); a = a.parse_args()
     work = os.path.join(a.out, a.which + '_work'); os.makedirs(work, exist_ok=True); script = os.path.join(work, 'script.txt')
     wav = os.path.join(work, 'audio.wav'); before = open(script, encoding='utf-8').read() if os.path.exists(script) and os.path.exists(wav) else None
-    s = solo(a.which == 'long'); write_script(s, script); print('%s: %.1f s, drummers from %s' % (a.which, s.end, ['%.1f' % m for m in s.marks]))
-    if before != open(script, encoding='utf-8').read():  # 演奏が前と同じなら、音は作り直さない
+    if a.which == 'duet': from promo_duet import duet
+    s = duet() if a.which == 'duet' else solo(a.which == 'long'); write_script(s, script); print('%s: %.1f s, parts from %s' % (a.which, s.end, ['%.1f' % m for m in s.marks]))
+    heard = lambda text: text and [q for q in text.split('\n') if q.split(' ')[0] in ('on', 'ramp', 'load', 'choke', 'end')]
+    if heard(before) != heard(open(script, encoding='utf-8').read()):  # 音に関わる行が前と同じなら、音は作り直さない
         subprocess.run([EXE, script, 'audio', work], check=True, creationflags=LOW)
-        y = master(np.fromfile(os.path.join(work, 'audio.f32'), '<f4').reshape(-1, 2).astype(float), s)
+        y = master(np.fromfile(os.path.join(work, 'audio.f32'), '<f4').reshape(-1, 2).astype(float), s, -19.0 if a.which == 'duet' else -17.0)  # 2 台分の強打を抑えすぎないよう、デュオは低めにする
         q = (np.clip(y, -1, 1) * 8388607).round().astype('<i4').reshape(-1, 1).view('u1').reshape(-1, 4)[:, :3]
         with wave.open(wav, 'wb') as f: f.setnchannels(2); f.setsampwidth(3); f.setframerate(SR); f.writeframes(q.tobytes())
     if a.audio: return
