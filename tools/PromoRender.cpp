@@ -1,6 +1,7 @@
 // 紹介動画の書き出し: 台本どおりに本物の RN-64 を鳴らし、各パッドの揺れを使って画面を描く。tools/make_promo.py から使う。
 // 奏者は 2 人まで (hit の手の番号 0〜2 が 1 人目、3〜5 が 2 人目)。
 // 使い方: PromoRender <台本> audio <出力フォルダー>          audio.f32 (48 kHz、ステレオ) と motion.f32 (コマごとの 64 パッドの揺れ)
+//         PromoRender <台本> state <出力フォルダー>          state.bin (始めの音色) と moves.txt (その後のつまみの動き。値は 0〜1)。demo/make_duet.py から使う
 //         PromoRender <台本> frames <出力フォルダー> <始め> <終わり> [間隔]   コマ (1920×1080 BGR) を標準出力へ
 // 画面は 2 種類: cam = 64 パッドの輪とドラムセットの立体図、ui = 本物のプラグイン画面に寄ったもの
 #include "PluginProcessor.h"
@@ -122,6 +123,19 @@ int audio (Script& s, const juce::File& dir)
     }
     std::fclose (fa); std::fclose (fm);
     return 0;
+}
+
+int state (Script& s, const juce::File& dir)
+{
+    RN64Processor p; Params prm (p, s);
+    constexpr double start = 0.7;  // 台本は、最初の 1 打の前 (0.6 秒) に音色を決める
+    prm.at (start);
+    juce::MemoryBlock m; p.getStateInformation (m);
+    if (! dir.getChildFile ("state.bin").replaceWithData (m.getData(), m.getSize())) return 1;
+    juce::String out;
+    for (auto& r : s.ramps)
+        if (r.t0 > start) out << p.apvts.getParameter (r.id)->getParameterIndex() << " " << r.id << " " << juce::String (r.t0, 5) << " " << juce::String (r.t1, 5) << " " << juce::String (r.from, 6) << " " << juce::String (r.to, 6) << "\n";
+    return dir.getChildFile ("moves.txt").replaceWithText (out) ? 0 : 1;
 }
 
 // ---- 描画: 光を足していく画布と、奥から手前への塗り ----
@@ -447,5 +461,6 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI gui;
     auto s = read (argv[1]); const auto dir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[3]);
     if (std::string (argv[2]) == "audio") return audio (s, dir);
+    if (std::string (argv[2]) == "state") return state (s, dir);
     return argc < 6 ? 2 : frames (s, dir, std::atoi (argv[4]), std::atoi (argv[5]), argc > 6 ? std::atoi (argv[6]) : 1);
 }
