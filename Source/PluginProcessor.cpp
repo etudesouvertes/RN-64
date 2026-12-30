@@ -27,6 +27,9 @@ const std::array<PadParamDef, kPadKnobs>& padParamDefs()
         { "gate",     "Gate Send", &PadParams::gate,    0.0f,  1.0f,    0.5f,   "%" },
         { "cut",      "Gate Cut", &PadParams::cut,      0.0f,  1.0f,    0.5f,   "%" },
         { "pedal",    "Pedal",    &PadParams::pedal,    0.0f,  1.0f,    0.5f,   "%" },
+        { "hits",     "Hits",     &PadParams::hits,     1.0f,  16.0f,   8.5f,   "hits" },
+        { "spread",   "Spread",   &PadParams::spread,   2.0f,  100.0f,  25.0f,  "ms" },
+        { "air",      "Air",      &PadParams::air,      0.0f,  1.0f,    0.5f,   "%" },
     } };
     return defs;
 }
@@ -50,6 +53,8 @@ static juce::String valueText (float v, const juce::String& unit)
     if (unit == "%") return juce::String (juce::roundToInt (v * 100)) + " %";
     if (unit == "pan") { const int p = juce::roundToInt (v * 100); return p == 0 ? "C" : (p < 0 ? "L " : "R ") + juce::String (std::abs (p)); }
     if (unit == "Hz") return (v < 100 ? juce::String (v, 1) : juce::String (juce::roundToInt (v))) + " Hz";
+    if (unit == "hits") return juce::String (juce::roundToInt (v)) + (juce::roundToInt (v) == 1 ? " hit" : " hits");
+    if (unit == "ms") return juce::String (v, 1) + " ms";
     return juce::String (v, 2) + " " + unit;
 }
 
@@ -65,6 +70,7 @@ static std::unique_ptr<juce::AudioParameterFloat> makeParam (const juce::String&
 {
     juce::NormalisableRange<float> range (lo, hi);
     range.setSkewForCentre (centre);
+    if (unit == "hits") range.interval = 1;
     return std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name, range, def,
         juce::AudioParameterFloatAttributes()
             .withStringFromValueFunction ([unit] (float v, int) { return valueText (v, unit); })

@@ -56,6 +56,12 @@ inline juce::String pad (const juce::String& id)
                  "Gate Cut\nHow much of this pad's own ring is cut off when Gate Time is up. Works even with Gate Send at 0 %" },
         { "pedal", "Pedal\n右下の Hat Pedal（MIDI の CC4）が、このパッドに効く度合い。踏むほど余韻が縮み、半開きではシンバルどうしがぶつかって鳴る。0 % なら効かない",
                    "Pedal\nHow much Hat Pedal at the bottom right (MIDI CC4) acts on this pad. Pressing it shortens the ring, and half-open the cymbals rattle together. At 0 % it does nothing" },
+        { "hits", "Hits\n1 回叩いたときに鳴る回数。1 なら、ふつうの 1 打。2〜4 はフラムのように等しい間隔で、増やすほど大勢で叩くようにばらばらになる",
+                  "Hits\nHow many times one strike sounds. 1 is a normal hit. 2 to 4 are evenly spaced like a flam, and more hits get looser, like a crowd" },
+        { "spread", "Spread\n最初の打から最後の打までの時間。Hits が 1 のときは効かない。間隔が短いと、途中の打を短く止めて粒を立てる",
+                    "Spread\nTime from the first hit to the last. Does nothing when Hits is 1. When the hits are close together, all but the last are cut short to keep them distinct" },
+        { "air", "Air\n空気の雑音の割合。0 % は皮や板の音だけ、100 % は雑音だけで、手拍子のような音になる。雑音の高さは Tune、明るさは Tone、長さは Decay で決まる",
+                 "Air\nHow much of the sound is a burst of air. 0 % is only the skin or plate, 100 % is only noise, like a hand clap. Tune sets its pitch, Tone its brightness and Decay its length" },
     };
     return find (entries, id);
 }

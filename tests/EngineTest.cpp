@@ -131,6 +131,8 @@ int main (int argc, char** argv)
                         if (u (g) < 0.4f) { pp.density = u (g); pp.shimmer = u (g); }
                         if (u (g) < 0.4f) pp.tube = u (g);
                         if (u (g) < 0.4f) pp.pedal = u (g);
+                        if (u (g) < 0.3f) { pp.hits = std::floor (1 + 16 * u (g)); pp.spread = 2 + 98 * u (g); }
+                        if (u (g) < 0.3f) pp.air = u (g);
                         return pp; };
                     for (int p = 0; p < n; ++p) e.setPad (p, rnd());
                     e.setCoupling (1);
@@ -514,6 +516,39 @@ int main (int argc, char** argv)
     {
         const double open = hatTail (0, 0, kit::OpenHat, 1, &d), shut = hatTail (0, 1, kit::OpenHat, 1, &d);
         return shut < 0.35 && open > 2 * shut && hatTail (0, 0, kit::Crash, 1, nullptr) == hatTail (1, 1, kit::Crash, 1, nullptr);
+    } });
+
+    // 1 回叩いて何度も鳴らす: 回数ぶんの時間に広がり、毎回ほぼ同じ大きさで、処理の区切り方によらず、止めれば残りの打も鳴らない
+    auto cluster = [] (float hits, float spread, float air, int block, bool stop)
+    {
+        Engine e (kKitPads); loadKit (e, kKitPads);
+        auto c = factoryKit()[kit::Block].p; c.hits = hits; c.spread = spread; c.air = air; c.decay = 0.1f; c.room = c.gate = 0;
+        e.setPad (kit::Block, c); e.setCoupling (0); e.prepare (48000);
+        std::vector<float> L (48000), R (48000);
+        e.strike (kit::Block, 0.8f);
+        for (int i = 0; i < 48000;)
+        {
+            if (stop && i == 480) e.choke (kit::Block);
+            const int n = std::min (stop && i < 480 ? 480 - i : block, 48000 - i);
+            e.render (&L[(size_t) i], &R[(size_t) i], n); i += n;
+        }
+        return L;
+    };
+    checks.push_back ({ "hits, spread and air", [cluster] (std::string& d)
+    {
+        auto power = [] (const std::vector<float>& x, size_t a, size_t b) { double s = 1e-20; for (size_t i = a; i < b; ++i) s += (double) x[i] * x[i]; return s; };
+        bool good = true;
+        for (float air : { 0.0f, 1.0f })
+        {
+            const auto one = cluster (1, 100, air, 64, false), four = cluster (4, 90, air, 64, false), again = cluster (4, 90, air, 37, false), cut = cluster (12, 100, air, 64, true);
+            // 30 ミリ秒おきの 4 打。それぞれの頭が、直前より大きい
+            int onsets = 0;
+            for (size_t k = 0; k < 4; ++k) { const size_t at = k * 1440; onsets += k == 0 || power (four, at, at + 336) > 1.5 * power (four, at - 336, at - 48); }
+            const double late = 10 * std::log10 (power (cut, 4800, 9600) / power (cut, 0, 480));
+            good = good && onsets == 4 && four == again && power (one, 0, 48000) > 1e-6 && late < -40;
+            d += text ("air %.0f: %d onsets, after choke %.0f dB | ", air, onsets, late);
+        }
+        return good;
     } });
 
     std::vector<char> pass (checks.size());

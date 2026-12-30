@@ -57,6 +57,9 @@ struct PadParams
     float gate = 0;         // ゲートリバーブへ送る量
     float cut = 0;          // ゲートが閉じるとき、パッド自身の余韻も切る度合い
     float pedal = 0;        // ハイハットのペダルが効く度合い
+    float hits = 1;         // 1 回叩いたときに鳴る回数 (整数)。フラムや、大勢の手拍子
+    float spread = 20;      // 最初の打から最後の打までの時間 (ミリ秒)
+    float air = 0;          // 空気の雑音の割合 (0 = 板や皮の音だけ、1 = 雑音だけ)。雑音の高さは Tune、長さは Decay
 
     bool operator== (const PadParams&) const = default;
 };
@@ -230,6 +233,10 @@ public:
         std::fill (std::begin (airV), std::end (airV), 0.0f);
         u = clashEnv = clashHp = clashPrev = bendEnv = wireEnv = hpState = hpPrev = lpState = 0;
         pulsePos = pulseLen = tipPos = tipLen = 0;
+        queued = nextHit = clock = 0;
+        dampMul = 1;
+        puffShort = puffTail = puffEnv = puffA = puffB = 0;
+        puffLow[0] = puffLow[1] = puffHigh[0] = puffHigh[1] = 0;
         awake = highAwake = false;
         sinceHit = holdLeft = 0;
         body = 1;
@@ -258,6 +265,9 @@ public:
         lin (now.tube, target.tube); lin (now.room, target.room);
         lin (now.gate, target.gate); lin (now.cut, target.cut);
         lin (now.pedal, target.pedal);
+        lin (now.air, target.air);
+        now.hits = target.hits;
+        now.spread = target.spread;
         now.react = target.react;
         dirty = false;
         return true;
@@ -323,6 +333,45 @@ public:
         sinceHit = 0;
         holdLeft = hold;
         velocity = std::clamp (velocity, 0.0f, 1.0f);
+        const int count = std::clamp ((int) std::lround (target.hits), 1, kMaxHits);
+        queued = nextHit = clock = 0;
+        dampMul = 1;
+        wild = 0;
+        if (count == 1) { hit (velocity, human, true); return; }
+        if (human > 0) velocity *= std::exp (human * kHumanLevel * scatter());  // Human は、まとまり全体の強さに効く
+        // 4 回までは等しい間隔で、増えるほど、大勢の手のように時刻も強さもばらばらになる
+        wild = std::clamp ((float) (count - 4) / 4, 0.0f, 1.0f);
+        const float width = target.spread * 0.001f, step = width / (float) (count - 1);
+        for (int i = 0; i < count; ++i)
+        {
+            const float even = i == 0 ? 0.0f : ((float) i + 0.06f * scatter()) * step;
+            const float loose = i == 0 ? 0.0f : width * std::clamp (0.5f + 0.25f * scatter(), 0.0f, 1.0f);
+            queueAt[(size_t) i] = std::max (0, (int) ((even + wild * (loose - even)) * fs));
+        }
+        std::sort (queueAt.begin(), queueAt.begin() + count);
+        for (int i = 0; i < count; ++i)
+        {
+            const float even = i == count - 1 ? 1.0f : 0.85f, loose = std::clamp (0.75f + 0.15f * scatter(), 0.4f, 1.0f);
+            queueLevel[(size_t) i] = even + wild * (loose - even);
+        }
+        // ばらばらの強さを引き直しても、まとまり全体の強さは毎回同じにする (音の力は、強さの 4 乗に比例する)
+        float sum = 0;
+        for (int i = 0; i < count; ++i) sum += std::pow (queueLevel[(size_t) i], 4.0f);
+        const float same = (1 - wild) * (float) (count - 1) * std::pow (0.85f, 4.0f) + (1 - wild) + wild * (float) count * std::pow (0.79f, 4.0f);
+        if (sum > 0) for (int i = 0; i < count; ++i) queueLevel[(size_t) i] *= velocity * std::pow (same / sum, 0.25f);
+        queued = count;
+        groupHuman = human;
+        // 間隔が短いときは、途中の打を手で押さえるように短く止め、粒を立てる
+        dampStrength = (1 - wild) * std::clamp ((0.020f - step) / 0.008f, 0.0f, 1.0f);
+        dampAfter = (int) (0.0025 * fs);
+        awake = true;
+        tick();
+    }
+
+    // 1 打。last: まとまりの最後の打
+    void hit (float velocity, float human, bool last)
+    {
+        const float even = velocity;  // 空気の雑音の強さは、まとまりの中では打ごとに揺らさない
         float harder = 0;
         if (human > 0 || shiftX != 0 || shiftY != 0)
         {
@@ -338,22 +387,25 @@ public:
         const double ms = 9.0 * std::pow (0.22 / 9.0, (double) hard) * (1.45 - 0.6 * velocity);
         pulseLen = std::max (2, (int) (ms * 0.001 * fs));
         pulsePos = 0;
-        pulseAmp = velocity * velocity * 2.0f / (float) (pulseLen * dt);  // 力積が強さだけで決まる
+        const float boost = 1 + 0.5f * (float) std::min (std::max (queued, 1) - 1, 2);  // 何度も鳴らすときは、途中で止める分を補う
+        pulseAmp = velocity * velocity * 2.0f / (float) (pulseLen * dt) * boost;  // 力積が強さだけで決まる
         tipLen = std::max (4, (int) (0.00022 * fs / (0.6 + 0.4 * velocity)));
         tipPos = 0;
         highAwake = true;
-        tipAmp = kTip * skin (target) * tipHard * tipHard * velocity * velocity * 2.0f / (float) (tipLen * dt);
+        tipAmp = kTip * skin (target) * tipHard * tipHard * velocity * velocity * 2.0f / (float) (tipLen * dt) * boost;
         bendEnv = velocity;
-        chokeMul = 1;
+        chokeMul = dampMul = 1;
+        if (target.air > 0) { const float puff = queued > 1 ? even : velocity; startPuff (puff * puff, last); }
         awake = true;
     }
 
     // 手で押さえたように、すばやく止める (ハイハットなど)。次に叩くまで続く
-    void choke() { if (awake) chokeMul = (float) std::exp (-2.0 / (0.012 * fs)); }
+    void choke() { nextHit = queued; if (awake) chokeMul = (float) std::exp (-2.0 / (0.012 * fs)); }
 
     // 1 サンプルの前半: 自分の力だけで速度を進め、結合点の速度 u を出す
     void advance()
     {
+        if (nextHit < queued) tick();
         float F = 0;
         if (pulsePos < pulseLen)
         {
@@ -370,7 +422,7 @@ public:
         bendEnv *= bendDecay;
         if (mixing > 0) shimmer (b * b);
         if (now.tube > 0) driveTube (b * b, slow * dt);
-        const __m256 b2 = _mm256_set1_ps (b * b), fs8 = _mm256_set1_ps (F * dt), ck = _mm256_set1_ps (chokeMul * pedalMul);
+        const __m256 b2 = _mm256_set1_ps (b * b), fs8 = _mm256_set1_ps (F * dt), ck = _mm256_set1_ps (chokeMul * pedalMul * dampMul);
         __m256 au = _mm256_setzero_ps();
         for (int i = 0; i < modes; i += 8)
         {
@@ -412,6 +464,7 @@ public:
         if (now.tube > 0) for (int k = 0; k < kAir; ++k) y += airOut[k] * airV[k];
         if (now.wires > 0) y += wireNoise (y);
         if (clash > 0) y += clashNoise (y);
+        if (now.air > 0) y = y * (1 - now.air) + puffNoise() * now.air;
         return y;
     }
 
@@ -430,7 +483,7 @@ public:
     // 鳴り終わったら眠る。結合の力で起こすのは Engine の側
     void sleepIfQuiet()
     {
-        if (pulsePos < pulseLen) return;
+        if (pulsePos < pulseLen || nextHit < queued) return;
         float e = 0;
         if (highAwake)
         {
@@ -446,7 +499,7 @@ public:
         }
         for (int i = 0; i < modes; ++i) e = std::max (e, std::abs (v[i]) + std::abs (q[i]) * std::sqrt (omega2[i]));
         if (now.tube > 0) for (int k = 0; k < kAir; ++k) e = std::max (e, std::abs (airV[k]) + std::abs (airQ[k]) * std::sqrt (airOmega2[k]));
-        if (e * now.mass < 1e-5f && wireEnv < 1e-6f) reset();
+        if (e * now.mass < 1e-5f && wireEnv < 1e-6f && puffShort + puffTail + puffEnv < 1e-5f) reset();
     }
 
     // 運動と弾性のエネルギー (試験用)。半陰的オイラーで厳密に保たれる形で測る
@@ -483,6 +536,53 @@ public:
     float gainL = 1, gainR = 1;
 
 private:
+    // 予約した打を、時刻が来たら鳴らす
+    void tick()
+    {
+        while (nextHit < queued && queueAt[(size_t) nextHit] <= clock)
+        {
+            const int i = nextHit++;
+            // 途中の打は、叩く場所や硬さを 1 打ずつ変える (Human 60 % と同じ幅)。主となる最後の打は Human に従う
+            hit (queueLevel[(size_t) i], i == queued - 1 ? groupHuman : std::max (groupHuman, 0.6f), i == queued - 1);
+        }
+        if (nextHit > 0 && nextHit < queued && dampStrength > 0 && clock == queueAt[(size_t) nextHit - 1] + dampAfter)
+            dampMul = (float) std::exp (-2.0 / (0.012 * fs) * dampStrength);
+        ++clock;
+    }
+
+    // Air: 手の間などの空気がはじける雑音。1 打ごとの短い破裂と、Decay の長さで消える尾を、Tune の高さに山のある帯域に絞る
+    void startPuff (float power, bool last)
+    {
+        const float spreadOut = std::exp (wild * 0.22f * scatter());  // 大勢なら、手の大きさもそれぞれ違う
+        const double f = std::clamp (now.tune * (double) spreadOut, 60.0, 0.4 * fs);
+        const float g = (float) std::tan (kPi * f / fs), k = 1 / kPuffQ;
+        puffG = g;
+        puffA1 = 1 / (1 + g * (g + k));
+        puffLp = 1.0f - (float) std::exp (-2.0 * kPi * std::min (1000.0 * std::pow (16.0, (double) now.tone), 0.45 * fs) / fs);
+        puffHp = 1.0f - (float) std::exp (-2.0 * kPi * f / 3 / fs);
+        puffRise = 1.0f - (float) std::exp (-1.0 / (0.0003 * fs));
+        const double tau = last && wild == 0 ? 0.010 : 0.0032 + 0.002 * wild;
+        puffShortMul = (float) std::exp (-1.0 / (tau * fs));
+        puffTailMul = (float) std::exp (-1.0 / (now.decay / 6.9078 * fs));
+        puffShort = std::max (puffShort, power);
+        if (last || wild > 0) puffTail = std::max (puffTail, power * kPuffTail * (1 + 0.3f * wild));
+    }
+    float puffNoise()
+    {
+        puffShort *= puffShortMul * chokeMul;
+        puffTail *= puffTailMul * chokeMul;
+        puffEnv += puffRise * (puffShort + puffTail - puffEnv);
+        rng = rng * 1664525u + 1013904223u;
+        const float x = (float) (std::int32_t) rng * (1.0f / 2147483648.0f) * puffEnv;
+        const float band = puffA1 * (puffA + puffG * (x - puffB)), low = puffB + puffG * band;
+        puffA = 2 * band - puffA;
+        puffB = 2 * low - puffB;
+        float y = band / kPuffQ + 0.22f * x;
+        for (auto& s : puffLow) { s += puffLp * (y - s); y = s; }
+        for (auto& s : puffHigh) { s += puffHp * (y - s); y -= s; }
+        return y * kPuffLevel;
+    }
+
     // 打点を、面の上の位置に直す。揺らぎの分だけ、縦横にずらす。太鼓は半径と角度、板は縦と横
     void placeStrike()
     {
@@ -718,6 +818,14 @@ private:
     int pulsePos = 0, pulseLen = 0, tipPos = 0, tipLen = 0;
     float chokeMul = 1, pedalMul = 1, mixing = 0, clash = 0, gap = 0, clashEnv = 0, clashRelease = 0, clashCoef = 0, clashHp = 0, clashPrev = 0;  // mixing: Shimmer とペダルを合わせた、響きの混ざりやすさ
     int sinceHit = 0, holdLeft = 0;
+    static constexpr int kMaxHits = 16;
+    std::array<int, kMaxHits> queueAt {};          // 最初の打からのサンプル数
+    std::array<float, kMaxHits> queueLevel {};
+    int queued = 0, nextHit = 0, clock = 0, dampAfter = 0;
+    float dampStrength = 0, dampMul = 1, wild = 0, groupHuman = 0;  // wild: 0 = 等しい間隔、1 = ばらばら
+    static constexpr float kPuffQ = 1.6f, kPuffTail = 0.38f, kPuffLevel = 40.0f;
+    float puffShort = 0, puffTail = 0, puffEnv = 0, puffShortMul = 0, puffTailMul = 0, puffRise = 0;
+    float puffG = 0, puffA1 = 0, puffA = 0, puffB = 0, puffLp = 0, puffHp = 0, puffLow[2] {}, puffHigh[2] {};
     float body = 1;
     bool shutting = false;
     float pulseAmp = 0, tipAmp = 0, bendEnv = 0, bendRange = 0, bendDecay = 0;

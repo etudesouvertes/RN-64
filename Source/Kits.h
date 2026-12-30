@@ -14,6 +14,19 @@ struct KitPreset
     std::array<PadPreset, kBank> bankA;
 };
 
+// 1 回叩いて何度も鳴る音。キットには入れず、「Pad...」の「Factory sounds」から好きなパッドに読み込む
+inline const std::array<PadPreset, 5>& extraPads()
+{
+    static const std::array<PadPreset, 5> k { {
+        { "Machine Clap", 39, { .tune = 1050, .material = 0.6f, .decay = 0.38f, .tone = 0.65f, .hardness = 0.7f, .position = 0.4f, .mass = 0.6f, .bend = 0, .wires = 0, .level = 1.73f, .pan = 0, .send = 0.5f, .react = 0.3f, .room = 0.5f, .hits = 4, .spread = 31.5f, .air = 1 } },
+        { "Crowd Clap", 39, { .tune = 1150, .material = 0.6f, .decay = 0.5f, .tone = 0.67f, .hardness = 0.7f, .position = 0.4f, .mass = 0.6f, .bend = 0, .wires = 0, .level = 1.22f, .pan = 0, .send = 0.5f, .react = 0.3f, .room = 1, .hits = 12, .spread = 45, .air = 1 } },
+        { "Machine Flam", 40, { .tune = 420, .material = 0.7f, .decay = 0.11f, .tone = 1, .hardness = 0.78f, .position = 0.55f, .mass = 0.6f, .bend = 0, .wires = 0.5f, .density = 1, .level = 3.83f, .pan = 0, .send = 0.5f, .react = 0.3f, .room = 0.6f, .hits = 4, .spread = 31.5f } },
+        { "Loose Flam", 40, { .tune = 300, .material = 1, .decay = 0.1f, .tone = 1, .hardness = 0.88f, .position = 0.6f, .mass = 0.6f, .bend = 0, .wires = 0.4f, .density = 1, .level = 2.29f, .pan = 0, .send = 0.5f, .react = 0.3f, .room = 1, .hits = 7, .spread = 36 } },
+        { "Tight Flam", 40, { .tune = 520, .material = 0.6f, .decay = 0.08f, .tone = 1, .hardness = 0.85f, .position = 0.6f, .mass = 0.6f, .bend = 0, .wires = 0.5f, .density = 1, .level = 3.9f, .pan = 0, .send = 0.5f, .react = 0.3f, .room = 0.6f, .hits = 3, .spread = 16 } },
+    } };
+    return k;
+}
+
 inline const std::array<KitPreset, 4>& extraKits()
 {
     static const std::array<KitPreset, 4> k { {
@@ -57,7 +70,7 @@ inline const std::array<KitPreset, 4>& extraKits()
             { "Kick", 36, { .tune = 48, .material = 0, .decay = 0.8f, .tone = 0.12f, .hardness = 0.55f, .position = 0.05f, .mass = 0.15f, .bend = 7, .wires = 0, .tube = 0.35f, .level = 2.14f, .pan = 0, .send = 1, .react = 1 } },
             { "Rim", 37, { .tune = 430, .material = 0.55f, .decay = 0.09f, .tone = 0.75f, .hardness = 0.95f, .position = 0.8f, .mass = 0.5f, .bend = 0, .wires = 0.1f, .level = 2.26f, .pan = -0.1f, .send = 0.6f, .react = 0.4f, .gate = 0.4f } },
             { "Snare", 38, { .tune = 182, .material = 0, .decay = 0.5f, .tone = 0.55f, .hardness = 0.88f, .position = 0.28f, .mass = 0.5f, .bend = 2, .wires = 0.7f, .level = 0.627f, .pan = -0.05f, .send = 1, .react = 0.8f, .room = 0.3f, .gate = 0.7f, .cut = 0.5f } },
-            { "Clap Block", 39, { .tune = 700, .material = 0.3f, .decay = 0.12f, .tone = 0.45f, .hardness = 0.7f, .position = 0.3f, .mass = 0.6f, .bend = 0, .wires = 0, .level = 3.23f, .pan = 0.35f, .send = 0.7f, .react = 0.4f, .gate = 0.6f } },
+            { "Machine Clap", 39, { .tune = 1050, .material = 0.6f, .decay = 0.38f, .tone = 0.65f, .hardness = 0.7f, .position = 0.4f, .mass = 0.6f, .bend = 0, .wires = 0, .level = 1.0f, .pan = 0.35f, .send = 0.5f, .react = 0.3f, .gate = 0.6f, .hits = 4, .spread = 31.5f, .air = 1 } },
             { "Tight Snare", 40, { .tune = 265, .material = 0.12f, .decay = 0.3f, .tone = 0.6f, .hardness = 0.85f, .position = 0.4f, .mass = 0.5f, .bend = 0.8f, .wires = 0.9f, .level = 1.02f, .pan = 0.05f, .send = 1, .react = 0.8f, .room = 0.3f, .gate = 0.6f, .cut = 0.5f } },
             { "Floor Tom", 41, { .tune = 72, .material = 0, .decay = 1.5f, .tone = 0.36f, .hardness = 0.62f, .position = 0.22f, .mass = 0.4f, .bend = 5, .wires = 0, .tube = 0.35f, .level = 0.933f, .pan = 0.4f, .send = 1, .react = 0.8f, .room = 0.3f, .gate = 0.65f, .cut = 0.5f } },
             { "Closed Hat", 42, { .tune = 150, .material = 1, .decay = 0.15f, .tone = 1, .hardness = 1, .position = 0.75f, .mass = 0.4f, .bend = 0, .wires = 0, .density = 1, .shimmer = 0.75f, .level = 1.18f, .pan = 0.25f, .send = 0.3f, .react = 0 }, 1 },

@@ -9,7 +9,7 @@ const juce::Colour kSky (0xffaedcff), kPaper (0xffffffff), kInk (0xff15120f);
 const juce::Colour kRed (0xffff4b38), kYellow (0xffffc800), kViolet (0xffa98bff), kPink (0xffff8fc4), kNote (0xfffff6d6);
 constexpr float kStill = 0.05f;  // これより小さな揺れでは、パッドの線を動かさない
 constexpr int kPadW = 116, kPadH = 92, kKnobW = 88, kKnobH = 92, kSideW = 236, kHead = 44, kGap = 8, kMargin = 12;
-constexpr int kPanelX = kMargin + 4 * (kPadW + kGap) + 8, kPanelW = 5 * kKnobW + 16, kSideX = kPanelX + kPanelW + 8;
+constexpr int kPanelX = kMargin + 4 * (kPadW + kGap) + 8, kPanelW = 6 * kKnobW + 16, kSideX = kPanelX + kPanelW + 8;
 constexpr std::array<std::pair<const char*, const char*>, 7> kGlobalKnobs { { { "coupling", "Resonance" }, { "react", "React" }, { "link", "Bank Link" }, { "roomamount", "Room" }, { "gatetime", "Gate Time" }, { "output", "Output" }, { "human", "Human" } } };
 constexpr const char* kKeys = "ZXCVASDFQWER1234";  // パッドの番号の順 (左下から)
 }
@@ -640,6 +640,11 @@ void RN64Editor::showPadMenu()
         factory.addSubMenu ("Bank " + bankButtons[(size_t) b].getButtonText(), sub);
     }
     factory.addSeparator();
+    {
+        juce::PopupMenu sub;
+        for (auto& from : rn64::extraPads()) sub.addItem (from.name, [this, &from] { proc.loadPreset (selected, from); refreshNames(); });
+        factory.addSubMenu ("Claps & Flams", sub);
+    }
     for (auto& k : rn64::extraKits())
     {
         juce::PopupMenu sub;
@@ -772,15 +777,15 @@ void RN64Editor::resized()
     const int rowH = (getHeight() - kMargin - kHead + kGap) / 4;
     for (int p = 0; p < (int) pads.size(); ++p)
         pads[(size_t) p]->setBounds (kMargin + (p % 4) * (kPadW + kGap), kHead + (3 - (p % rn64::kBank) / 4) * rowH, kPadW, rowH - kGap);
-    // 4 列に 16 個。5 列目は、鳴ったあとの音の行き先 (Room Send・Gate Send・Gate Cut) と、ハイハットのペダルの効き
+    // 4 列に 16 個。5 列目は、鳴ったあとの音の行き先 (Room Send・Gate Send・Gate Cut) と、ハイハットのペダルの効き。6 列目は、何度も鳴らす設定と空気の雑音
     for (int i = 0; i < 16; ++i)
         place (padKnobs[(size_t) i], { kPanelX + 8 + (i % 4) * kKnobW, kHead + 6 + (i / 4) * 97, kKnobW, kKnobH });
-    for (int i = 16; i < (int) kPadKnobs; ++i) place (padKnobs[(size_t) i], { kPanelX + 8 + 4 * kKnobW, kHead + 6 + (i - 16) * 97, kKnobW, kKnobH });
+    for (int i = 16; i < (int) kPadKnobs; ++i) place (padKnobs[(size_t) i], { kPanelX + 8 + (i / 4) * kKnobW, kHead + 6 + (i % 4) * 97, kKnobW, kKnobH });
     // 一番下の段: MIDI ノートと止め合い、出口
-    juce::Rectangle<int> row (kPanelX + 8, kHead + 6 + 4 * 97 + 2, 5 * kKnobW, 22);
+    juce::Rectangle<int> row (kPanelX + 8, kHead + 6 + 4 * 97 + 2, 6 * kKnobW, 22);
     mapLabel.setBounds (row.removeFromLeft (56));
-    note.setBounds (row.removeFromLeft (150).reduced (3, 0));
-    choke.setBounds (row.removeFromLeft (130).reduced (3, 0));
+    note.setBounds (row.removeFromLeft (180).reduced (3, 0));
+    choke.setBounds (row.removeFromLeft (150).reduced (3, 0));
     out.setBounds (row.withTrimmedLeft (3).withTrimmedRight (5));
     const int half = kSideW / 2;
     place (global[0], { kSideX, kHead, half, 122 });

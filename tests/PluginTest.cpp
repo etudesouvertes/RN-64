@@ -487,6 +487,50 @@ int main (int argc, char** argv)
         ok &= report ("built-in kits have a sane level", sound);
     }
 
+    // 何度も鳴る音: 読み込めて、鳴って、割れない
+    {
+        bool fine = true;
+        for (auto& from : rn64::extraPads())
+        {
+            RN64Processor p;
+            p.loadPreset (3, from);
+            fine &= p.padName (3) == from.name;
+            for (auto& d : padParamDefs()) fine &= std::abs (p.apvts.getRawParameterValue (padParamId (3, d.id))->load() - from.p.*d.field) < 2e-3f * (1 + std::abs (from.p.*d.field));
+            p.setRateAndBufferSizeDetails (48000, 512);
+            p.prepareToPlay (48000, 512);
+            juce::AudioBuffer<float> buf (juce::jmax (2, p.getTotalNumOutputChannels()), 512);
+            float top = 0;
+            for (int i = 0; i < 40; ++i)
+            {
+                juce::MidiBuffer m;
+                if (i == 0) m.addEvent (juce::MidiMessage::noteOn (1, 39, (juce::uint8) 127), 0);
+                buf.clear();
+                p.processBlock (buf, m);
+                top = juce::jmax (top, buf.getMagnitude (0, 0, 512), buf.getMagnitude (1, 0, 512));
+            }
+            std::printf ("%s peak %.1f dB\n", from.name, juce::Decibels::gainToDecibels (top));
+            fine &= top > 0.03f && top < 1.0f;
+        }
+        ok &= report ("claps and flams load and sound", fine);
+
+        // Hits・Spread・Air のない古い状態は、1 回・雑音なしと読む
+        RN64Processor old, target;
+        juce::MemoryBlock state;
+        old.getStateInformation (state);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+        int removed = 0;
+        for (int i = xml->getNumChildElements(); --i >= 0;)
+        {
+            const auto id = xml->getChildElement (i)->getStringAttribute ("id");
+            if (id.endsWith ("_hits") || id.endsWith ("_spread") || id.endsWith ("_air")) { xml->removeChildElement (xml->getChildElement (i), true); ++removed; }
+        }
+        juce::AudioProcessor::copyXmlToBinary (*xml, state);
+        target.loadPreset (3, rn64::extraPads()[0]);
+        target.setStateInformation (state.getData(), (int) state.getSize());
+        auto now = [&target] (const char* id) { return target.apvts.getRawParameterValue (padParamId (3, id))->load(); };
+        ok &= report ("states from before Hits are single hits", removed == 3 * RN64Processor::kPads && now ("hits") == 1.0f && now ("air") == 0.0f);
+    }
+
     // パッドのコピーと入れ替え
     {
         RN64Processor p;
