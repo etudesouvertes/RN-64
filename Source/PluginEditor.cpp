@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "KitFile.h"
+#include "BrandData.h"
 #include "ParamHelp.h"
 
 namespace
@@ -181,6 +182,100 @@ void RN64Editor::Look::drawTooltip (juce::Graphics& g, const juce::String& tip, 
     layoutTooltip (tip).draw (g, r.withTrimmedRight (3).withTrimmedBottom (3).reduced (11, 8));
 }
 
+RN64Editor::About::About (juce::AudioProcessor::WrapperType type) : wrapper (type)
+{
+    logo = juce::Drawable::createFromImageData (BrandData::etudesouvertesmarkwhite_svg, BrandData::etudesouvertesmarkwhite_svgSize);
+    for (auto* b : { &closeButton, &folderButton })
+    {
+        b->setWantsKeyboardFocus (false);
+        b->setMouseClickGrabsKeyboardFocus (false);
+        addAndMakeVisible (*b);
+    }
+    closeButton.onClick = [this] { setVisible (false); };
+    folderButton.onClick = []
+    {
+        const auto f = KitFile::folder (true).getParentDirectory();
+        if (f.isDirectory() || f.createDirectory().wasOk()) f.startAsProcess();  // まだ何も保存していなければ、ここで作る
+    };
+    repoLink.setURL (juce::URL ("https://github.com/etudesouvertes/RN-64"));
+    licenseLink.setURL (juce::URL ("https://www.gnu.org/licenses/agpl-3.0.html"));
+    for (auto* l : { &repoLink, &licenseLink })
+    {
+        l->setColour (juce::HyperlinkButton::textColourId, kInk);
+        l->setWantsKeyboardFocus (false);
+        addAndMakeVisible (*l);
+    }
+}
+
+static juce::Font sentenceFont (float h) { return juce::Font (juce::FontOptions ("Yu Gothic UI", h, juce::Font::plain)); }
+
+void RN64Editor::About::applyLanguage()
+{
+    using Lang::tr;
+    repoLink.setButtonText (tr ("ソースコード・不具合の報告（GitHub）", "Source code and bug reports (GitHub)"));
+    licenseLink.setButtonText (tr ("GNU AGPL v3 の全文", "Full text of the GNU AGPL v3"));
+    for (auto* l : { &repoLink, &licenseLink }) l->setFont (sentenceFont (15.0f).withStyle (juce::Font::underlined), false, juce::Justification::centredLeft);
+    folderButton.setButtonText (tr ("開く", "Open"));
+    closeButton.setTooltip (tr ("Close\n閉じる（Esc キーか、枠の外のクリックでも閉じる）", "Close\nCloses this window (Esc or a click outside works too)"));
+    folderButton.setTooltip (tr ("Folder\n保存したキットとパッドのフォルダーを開く", "Folder\nOpens the folder with your saved kits and pads"));
+    repoLink.setTooltip (tr ("GitHub\nブラウザーで開く: ", "GitHub\nOpens in your browser: ") + repoLink.getURL().toString (false));
+    licenseLink.setTooltip (tr ("License\nブラウザーで開く: ", "License\nOpens in your browser: ") + licenseLink.getURL().toString (false));
+    resized();
+    repaint();
+}
+
+void RN64Editor::About::resized()
+{
+    using Lang::tr;
+    auto r = box();
+    closeButton.setBounds (r.getRight() - 46, r.getY() + 12, 32, 28);
+    r = r.reduced (22, 18);
+    r.removeFromTop (72 + 14);
+    lines.clear();
+    auto add = [&] (const juce::String& s, int h) { lines.push_back ({ r.removeFromTop (h), s }); r.removeFromTop (5); };
+    add (juce::String::fromUTF8 ("© 2026 Études ouvertes"), 20);
+    add (tr ("このプログラムはフリーソフトウェアです。GNU Affero General Public License v3 の条件のもとで、再配布や改変ができます。このプログラムは無保証です。",
+             "This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License v3. It comes with ABSOLUTELY NO WARRANTY."), 42);
+    for (auto* l : { &repoLink, &licenseLink })
+    {
+        l->setBounds (r.removeFromTop (22));
+        l->changeWidthToFitText();
+    }
+    r.removeFromTop (7);
+    add (tr ("使っている部品: ", "Components: ") + juce::SystemStats::getJUCEVersion().replace ("JUCE v", "JUCE ") + tr ("（AGPLv3）、VST3 SDK（MIT）", " (AGPLv3), VST3 SDK (MIT)"), 20);
+    add (tr ("Études ouvertes のロゴは AGPLv3 の対象外です。", "The Études ouvertes logo is not covered by the AGPLv3."), 20);
+    folderButton.setBounds (r.removeFromRight (76).withSizeKeepingCentre (76, 30));
+    r.removeFromRight (10);
+    const auto folder = KitFile::folder (true).getParentDirectory().getFullPathName();
+    lines.push_back ({ r.removeFromTop (r.getHeight() / 2), tr ("保存したキットとパッドのフォルダー:", "Folder for saved kits and pads:") });
+    lines.push_back ({ r, folder });
+}
+
+void RN64Editor::About::paint (juce::Graphics& g)
+{
+    g.fillAll (kInk.withAlpha (0.45f));
+    drawBox (g, box().toFloat().withTrimmedRight (-5).withTrimmedBottom (-5), kPaper, 3, 5);
+    auto head = box().reduced (22, 18).removeFromTop (72);
+    const auto mark = head.removeFromLeft (72).toFloat();  // マークは白いので、濃い地に置く
+    g.setColour (kInk);
+    g.fillRect (mark);
+    if (logo != nullptr) logo->drawWithin (g, mark.reduced (7), juce::RectanglePlacement::centred, 1.0f);
+    head.removeFromLeft (16);
+    g.setFont (titleFont (27.0f));
+    g.drawText ("RN-64", head.removeFromTop (32), juce::Justification::centredLeft);
+    g.setFont (sentenceFont (15.0f));
+    auto version = Lang::tr ("版 ", "Version ") + juce::String (JucePlugin_VersionString);
+    if (wrapper != juce::AudioProcessor::wrapperType_Undefined) version << "  (" << juce::AudioProcessor::getWrapperTypeDescription (wrapper) << ")";
+    g.drawText (version, head.removeFromTop (20), juce::Justification::centredLeft);
+    g.drawText (Lang::tr ("パッドどうしが響き合うドラムキットのシンセサイザー", "A drum kit synthesizer whose pads resonate with each other"), head, juce::Justification::centredLeft);
+    for (auto& l : lines) g.drawFittedText (l.text, l.area, juce::Justification::centredLeft, l.area.getHeight() > 30 ? 2 : 1, l.area.getHeight() > 30 ? 1.0f : 0.85f);
+}
+
+void RN64Editor::About::mouseDown (const juce::MouseEvent& e)
+{
+    if (! box().contains (e.getPosition())) setVisible (false);
+}
+
 RN64Editor::LanguageSwitch::LanguageSwitch()
 {
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
@@ -318,10 +413,12 @@ void RN64Editor::applyLanguage()
     for (auto& v : pads)
         set (v->mute, tr ("Mute\nこのパッドの音だけを消す。叩けばほかのパッドは揺れるので、共鳴だけを聴ける",
                           "Mute\nSilences only this pad. Hitting it still shakes the others, so you can hear the resonance alone"));
+    set (aboutButton, tr ("About\n版・ライセンス・保存用のフォルダー", "About\nVersion, license and the folder for saved kits"));
+    about.applyLanguage();
     languageSwitch.repaint();
 }
 
-RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
+RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p), about (p.wrapperType)
 {
     setLookAndFeel (&look);
     for (size_t i = 0; i < global.size(); ++i) { setUpKnob (global[i], kGlobalKnobs[i].second); attach (global[i], kGlobalKnobs[i].first); }
@@ -411,9 +508,14 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
     selectPad (0);
     refreshNames();
     setWantsKeyboardFocus (true);
-    setSize (kSideX + kSideW + kMargin, kHead + 4 * (kPadH + kGap) + kMargin - kGap + 36);
+    setSize (kSideX + kSideW + kMargin, kHead + 4 * (kPadH + kGap) + kMargin - kGap + 40);
     sendLookAndFeelChange();  // 数値の欄は、親が決まる前に作られるので、色と書体をここで入れ直す
     addAndMakeVisible (languageSwitch);
+    aboutButton.setWantsKeyboardFocus (false);
+    aboutButton.setMouseClickGrabsKeyboardFocus (false);
+    aboutButton.onClick = [this] { about.open(); };
+    addAndMakeVisible (aboutButton);
+    addChildComponent (about);
     tooltipWindow.setOpaque (false);  // 影の角の外側は、下の画面が見える
     applyLanguage();
     startTimerHz (40);
@@ -629,7 +731,8 @@ void RN64Editor::timerCallback()
 bool RN64Editor::keyPressed (const juce::KeyPress& key)
 {
     const auto c = juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) key.getKeyCode());
-    if (key.getModifiers().isAnyModifierKeyDown()) return false;
+    if (about.isVisible() && key == juce::KeyPress::escapeKey) { about.setVisible (false); return true; }
+    if (key.getModifiers().isAnyModifierKeyDown() || about.isVisible()) return false;
     if (key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey) { showBank (bank + (key == juce::KeyPress::leftKey ? -1 : 1)); return true; }
     for (int i = 0; i < rn64::kBank; ++i)
         if (c == (juce::juce_wchar) kKeys[i]) { proc.strikeFromUI (bank * rn64::kBank + i, 0.85f); return true; }
@@ -646,7 +749,7 @@ void RN64Editor::paint (juce::Graphics& g)
     g.drawFittedText (padLabel (selected) + "  " + proc.padName (selected), kPanelX + 12, 0, kPanelW - 110, kHead, juce::Justification::centredLeft, 1, 0.7f);
     g.setFont (textFont (12.5f, false));
     g.drawText ("Etudes ouvertes", kMargin + 94, 1, 94, kHead, juce::Justification::centredLeft);
-    drawBox (g, juce::Rectangle<int> (kPanelX, kHead, kPanelW, getHeight() - kHead - kMargin + 4).toFloat(), kPaper, 3, 4);
+    drawBox (g, juce::Rectangle<int> (kPanelX, kHead, kPanelW, getHeight() - kHead - kMargin).toFloat(), kPaper, 3, 6);  // 下端と影の厚さは、パッドと同じ
 }
 
 void RN64Editor::resized()
@@ -663,16 +766,18 @@ void RN64Editor::resized()
     repeatButton.setBounds (kSideX + 2, 9, 74, 26);
     repeatRate.setBounds (kSideX + 80, 9, 72, 26);
     tempo.setBounds (kSideX + 156, 9, 75, 23);
-    languageSwitch.setBounds (kSideX + kSideW - 58, getHeight() - kMargin - 24, 58, 26);
+    languageSwitch.setBounds (kSideX + kSideW - 58, getHeight() - kMargin - 26, 58, 26);
+    aboutButton.setBounds (languageSwitch.getBounds().translated (0, -32));
+    about.setBounds (getLocalBounds());
     const int rowH = (getHeight() - kMargin - kHead + kGap) / 4;
     for (int p = 0; p < (int) pads.size(); ++p)
         pads[(size_t) p]->setBounds (kMargin + (p % 4) * (kPadW + kGap), kHead + (3 - (p % rn64::kBank) / 4) * rowH, kPadW, rowH - kGap);
     // 4 列に 16 個。5 列目は、鳴ったあとの音の行き先 (Room Send・Gate Send・Gate Cut) と、ハイハットのペダルの効き
     for (int i = 0; i < 16; ++i)
-        place (padKnobs[(size_t) i], { kPanelX + 8 + (i % 4) * kKnobW, kHead + 6 + (i / 4) * 98, kKnobW, kKnobH });
-    for (int i = 16; i < (int) kPadKnobs; ++i) place (padKnobs[(size_t) i], { kPanelX + 8 + 4 * kKnobW, kHead + 6 + (i - 16) * 98, kKnobW, kKnobH });
+        place (padKnobs[(size_t) i], { kPanelX + 8 + (i % 4) * kKnobW, kHead + 6 + (i / 4) * 97, kKnobW, kKnobH });
+    for (int i = 16; i < (int) kPadKnobs; ++i) place (padKnobs[(size_t) i], { kPanelX + 8 + 4 * kKnobW, kHead + 6 + (i - 16) * 97, kKnobW, kKnobH });
     // 一番下の段: MIDI ノートと止め合い、出口
-    juce::Rectangle<int> row (kPanelX + 8, kHead + 6 + 4 * 98 + 2, 5 * kKnobW, 22);
+    juce::Rectangle<int> row (kPanelX + 8, kHead + 6 + 4 * 97 + 2, 5 * kKnobW, 22);
     mapLabel.setBounds (row.removeFromLeft (56));
     note.setBounds (row.removeFromLeft (150).reduced (3, 0));
     choke.setBounds (row.removeFromLeft (130).reduced (3, 0));

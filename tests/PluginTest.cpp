@@ -2,6 +2,7 @@
 #include "Lang.h"
 #include "PluginProcessor.h"
 #include "KitFile.h"
+#include <set>
 #include <cstdio>
 
 namespace kit = rn64::kit;
@@ -589,6 +590,22 @@ int main (int argc, char** argv)
     }
     std::printf ("  %d places, %d descriptions\n", (int) en.size(), different.size());
     ok &= report ("everything is described in both languages", complete);
+    // About: ボタンで開き、Esc で閉じる
+    juce::Component* aboutBox = nullptr;
+    {
+        juce::TextButton* button = nullptr;
+        std::set<juce::Component*> before;
+        for (auto* c : ed->getChildren())
+        {
+            if (c->isVisible()) before.insert (c);
+            if (auto* t = dynamic_cast<juce::TextButton*> (c); t != nullptr && t->getButtonText() == "About") button = t;
+        }
+        if (button != nullptr) button->onClick();
+        for (auto* c : ed->getChildren()) if (c->isVisible() && before.count (c) == 0) aboutBox = c;
+        const bool opened = aboutBox != nullptr && aboutBox->getBounds() == ed->getLocalBounds();
+        ed->keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+        ok &= report ("About opens, and Esc closes it", opened && ! aboutBox->isVisible());
+    }
     if (argc > 1)
     {
         juce::MidiBuffer m;
@@ -617,6 +634,10 @@ int main (int argc, char** argv)
                 window->displayTip (ed->localPointToGlobal (ed->getLocalArea (c, c->getLocalBounds()).getCentre()), tip);
                 snap (file.getSiblingFile (juce::String ("tip_") + (id == Lang::Id::ja ? "ja" : "en") + juce::String (++n) + ".png"));
             }
+            window->hideTip();
+            aboutBox->setVisible (true);
+            snap (file.getSiblingFile (juce::String ("about_") + (id == Lang::Id::ja ? "ja" : "en") + ".png"));
+            aboutBox->setVisible (false);
         }
     }
     settings.deleteFile();

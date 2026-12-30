@@ -36,6 +36,23 @@ private:
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
     };
+    // About の画面 (エディター全体に重ねる)。版・著作権とライセンス (AGPLv3 の「適切な法的告知」)・リンク・保存用のフォルダー。DF-8 と同じ中身
+    struct About : juce::Component
+    {
+        explicit About (juce::AudioProcessor::WrapperType);
+        void applyLanguage();
+        void open() { setVisible (true); toFront (false); }
+        void paint (juce::Graphics&) override;
+        void resized() override;
+        void mouseDown (const juce::MouseEvent&) override;
+        juce::Rectangle<int> box() const { return getLocalBounds().withSizeKeepingCentre (640, 352); }
+        juce::AudioProcessor::WrapperType wrapper;
+        std::unique_ptr<juce::Drawable> logo;
+        juce::TextButton closeButton { "X" }, folderButton;
+        juce::HyperlinkButton repoLink, licenseLink;
+        struct Line { juce::Rectangle<int> area; juce::String text; };
+        std::vector<Line> lines;
+    };
     struct PadView : juce::Component, juce::TooltipClient
     {
         PadView (RN64Editor&, int);
@@ -99,6 +116,8 @@ private:
     int shownNames = -1, shownLanguage = -1;
     float shownHostBpm = 0;
     LanguageSwitch languageSwitch;
+    juce::TextButton aboutButton { "About" };
+    About about;
     juce::TooltipWindow tooltipWindow { this, 600 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RN64Editor)

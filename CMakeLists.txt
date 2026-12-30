@@ -42,6 +42,13 @@ juce_add_plugin(RN64
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Icons/etudesouvertes-dark.svg"
     ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Icons/etudesouvertes-dark.svg")
 
+# About の画面のロゴ
+juce_add_binary_data(RN64Brand
+    HEADER_NAME BrandData.h
+    NAMESPACE BrandData
+    SOURCES Resources/Icons/etudesouvertes-mark-white.svg)
+target_link_libraries(RN64 PUBLIC RN64Brand)
+
 target_sources(RN64 PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp)
 
 target_compile_definitions(RN64
