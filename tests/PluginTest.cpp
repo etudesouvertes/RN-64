@@ -445,6 +445,47 @@ int main (int argc, char** argv)
         ok &= report ("Human is kept, and off in old projects", good && amount (q) == 0.0f);
     }
 
+    // 内蔵のキット: 定義どおりの値と名前になり、面 B〜D は変わらず、元に戻せる。強く重ねて叩いても、音が大きすぎない
+    {
+        bool values = true, others = true, back = true, sound = true;
+        for (int i = 0; i < (int) rn64::extraKits().size(); ++i)
+        {
+            const auto& k = rn64::extraKits()[(size_t) i];
+            RN64Processor p;
+            p.loadFactoryPad (2, kit::Ride);
+            p.apvts.getParameter (padParamId (40, "mute"))->setValueNotifyingHost (1);
+            p.loadExtraKit (i);
+            auto is = [&] (const juce::String& id, float want) { const float v = p.apvts.getRawParameterValue (id)->load(); const bool fits = std::abs (v - want) < 1e-3f * (1 + std::abs (want)); if (! fits) std::printf ("  %s %s: %g, wanted %g\n", k.name, id.toRawUTF8(), v, want); return fits; };
+            values &= p.kitName() == k.name && is ("coupling", k.coupling) && is ("react", k.react) && is ("link", k.link) && is ("roomtype", (float) k.roomType) && is ("roomamount", k.roomAmount)
+                   && is ("gatetype", (float) k.gateType) && is ("gatetime", k.gateTime) && is ("human", k.human) && is ("output", 0.8f);
+            for (int q = 0; q < RN64Processor::kPads; ++q)
+            {
+                const auto& want = q < rn64::kBank ? k.bankA[(size_t) q] : rn64::factoryKit()[(size_t) q];
+                bool match = p.padName (q) == want.name && p.padNote (q) == rn64::factoryKit()[(size_t) q].note && p.padChoke (q) == rn64::factoryKit()[(size_t) q].choke && is (padParamId (q, "mute"), 0);
+                for (auto& d : padParamDefs()) match &= is (padParamId (q, d.id), want.p.*d.field);
+                (q < rn64::kBank ? values : others) &= match;
+            }
+            p.prepareToPlay (48000, 512);
+            float top = 0;
+            juce::AudioBuffer<float> audio (2, 512);
+            for (int n = 0; n < 300; ++n)
+            {
+                juce::MidiBuffer m;
+                if (n % 25 == 0) for (int pad : { (int) kit::Kick, (int) kit::Snare, (int) kit::Crash, n % 50 ? (int) kit::FloorTom : (int) kit::Ride }) m.addEvent (juce::MidiMessage::noteOn (10, p.padNote (pad), 0.9f), 0);
+                p.processBlock (audio, m);
+                top = juce::jmax (top, audio.getMagnitude (0, 512));
+            }
+            std::printf ("  %s: loudest %.1f dB\n", k.name, juce::Decibels::gainToDecibels (top));
+            sound &= std::isfinite (top) && top > 0.1f && top < 2.0f;
+            p.undoLoad();
+            back &= p.padName (2) == "Ride" && p.kitName() == "Factory Kit" && p.apvts.getRawParameterValue (padParamId (40, "mute"))->load() > 0.5f && std::abs (p.apvts.getRawParameterValue ("p01_tune")->load() - 52) < 0.1f;
+        }
+        ok &= report ("built-in kits load as designed", values);
+        ok &= report ("built-in kits share banks B to D", others);
+        ok &= report ("a built-in kit can be undone", back);
+        ok &= report ("built-in kits have a sane level", sound);
+    }
+
     // ハイハットのペダル: CC4 で閉じると余韻が縮む。演奏の操作なので、保存しない
     {
         auto tail = [&] (int cc, int pad)
@@ -485,8 +526,7 @@ int main (int argc, char** argv)
     juce::TooltipWindow* window = nullptr;
     auto tips = [&]
     {
-        juce::Thread::sleep (60);
-        juce::Timer::callPendingTimersSynchronously();
+        for (int i = 0; i < 12; ++i) { juce::Thread::sleep (25); juce::Timer::callPendingTimersSynchronously(); }  // 1 回では、タイマーの知らせが間に合わないことがある
         std::vector<std::pair<juce::Component*, juce::String>> found;
         std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
         {

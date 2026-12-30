@@ -519,7 +519,10 @@ void RN64Editor::showKitMenu()
     m.addItem ("Open kit...", [this] { chooseFile (true, false); });
     m.addItem ("Undo last load", proc.canUndoLoad(), false, [this] { proc.undoLoad(); refreshNames(); });
     m.addSeparator();
+    m.addSectionHeader ("Built-in kits");
     m.addItem ("Factory Kit", [this] { proc.loadFactoryKit(); refreshNames(); });
+    for (int i = 0; i < (int) rn64::extraKits().size(); ++i)
+        m.addItem (rn64::extraKits()[(size_t) i].name, [this, i] { proc.loadExtraKit (i); refreshNames(); });
     addFiles (m, true, [this] (juce::File f) { useFile (true, false, f); });
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (kitButton).withDeletionCheck (*this));
 }
@@ -533,6 +536,13 @@ void RN64Editor::showPadMenu()
         for (int i = b * rn64::kBank; i < (b + 1) * rn64::kBank; ++i)
             sub.addItem (rn64::factoryKit()[(size_t) i].name, [this, i] { proc.loadFactoryPad (selected, i); refreshNames(); });
         factory.addSubMenu ("Bank " + bankButtons[(size_t) b].getButtonText(), sub);
+    }
+    factory.addSeparator();
+    for (auto& k : rn64::extraKits())
+    {
+        juce::PopupMenu sub;
+        for (auto& from : k.bankA) sub.addItem (from.name, [this, &from] { proc.loadPreset (selected, from); refreshNames(); });
+        factory.addSubMenu (k.name, sub);
     }
     m.addSectionHeader (padLabel (selected) + "  " + proc.padName (selected));
     m.addItem ("Save pad...", [this] { chooseFile (false, true); });

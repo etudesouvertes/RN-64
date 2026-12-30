@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Engine.h"
+#include "Kits.h"
 #include "RepeatClock.h"
 
 // パッドごとのつまみ。ID は「p01_tune」の形。パッドを増やしても、前からあるつまみの ID は変わらない
@@ -67,7 +68,9 @@ public:
     juce::String savePad (int pad, const juce::File&);
     juce::String loadPad (int pad, const juce::File&, juce::String& notice);
     void loadFactoryKit();
-    void loadFactoryPad (int pad, int source);
+    void loadExtraKit (int index);  // rn64::extraKits() の番号
+    void loadFactoryPad (int pad, int source) { loadPreset (pad, rn64::factoryKit()[(size_t) source]); }
+    void loadPreset (int pad, const rn64::PadPreset& from);
     bool canUndoLoad() const { return ! undoState.isEmpty(); }
     void undoLoad();  // 最後の読み込みの前に戻す。もう一度呼ぶと、読み込んだ後に戻る
 

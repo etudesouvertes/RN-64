@@ -458,10 +458,42 @@ void RN64Processor::loadFactoryKit()
     updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
-void RN64Processor::loadFactoryPad (int pad, int source)
+// 面 A と全体のつまみだけが Factory Kit と違う。DAW に無駄な変化を知らせないように、行き先の値を決めてから 1 度だけ動かす
+void RN64Processor::loadExtraKit (int index)
 {
     keepForUndo();
-    const auto& from = rn64::factoryKit()[(size_t) source];
+    const auto& k = rn64::extraKits()[(size_t) index];
+    std::map<juce::RangedAudioParameter*, float> special;
+    auto set = [&special] (juce::RangedAudioParameter* p, float v) { special[p] = p->convertTo0to1 (v); };
+    auto global = [&] (const char* id, float v) { set (apvts.getParameter (id), v); };
+    global ("coupling", k.coupling);
+    global ("react", k.react);
+    global ("link", k.link);
+    global ("roomtype", (float) k.roomType);
+    global ("roomamount", k.roomAmount);
+    global ("gatetype", (float) k.gateType);
+    global ("gatetime", k.gateTime);
+    global ("human", k.human);
+    auto n = factoryNames();
+    for (int p = 0; p < rn64::kBank; ++p)
+    {
+        n[(size_t) p] = k.bankA[(size_t) p].name;
+        for (auto& d : padParamDefs()) set (padParam (p, d.id), k.bankA[(size_t) p].p.*d.field);
+    }
+    for (auto* p : getParameters())
+    {
+        const auto it = special.find (dynamic_cast<juce::RangedAudioParameter*> (p));
+        const float v = it != special.end() ? it->second : p->getDefaultValue();
+        if (p->getValue() != v) p->setValueNotifyingHost (v);
+    }
+    setFactoryMapping();
+    setNames (k.name, n);
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+}
+
+void RN64Processor::loadPreset (int pad, const rn64::PadPreset& from)
+{
+    keepForUndo();
     for (auto& d : padParamDefs())
     {
         auto* prm = padParam (pad, d.id);
