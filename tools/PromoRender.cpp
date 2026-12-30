@@ -35,12 +35,13 @@ struct Hit { double t; int pad; float vel; int hand; };             // hand: 0 �
 struct Ramp { double t0, t1; juce::String id; float to, from = 0; };
 struct Shot { double t; bool ui; std::array<float, 12> c; int pad; std::string view; };
 struct Morph { double t0, t1; int kit; };
+struct Foot { double t0, t1; float to; };                            // ハイハットのペダル (0 開き、1 閉じ)
 struct Place { bool on = false; V c, n { 0, 0, 1 }; float r = 0.075f, depth = 0; int kind = 2; };  // kind: 0 太鼓、1 シンバル、2 輪だけ
 struct Seat { V at; float turn = 0; };                              // 奏者の場所と向き (度。0 = +y、90 = +x)
 struct Script
 {
     std::vector<Hit> hits; std::vector<Ramp> ramps; std::vector<Shot> shots; std::vector<Morph> morphs; std::vector<std::pair<double, int>> styles, rooms;
-    std::vector<Morph> bare; std::vector<std::pair<int, int>> loads, chokes; std::array<std::array<Place, N>, 3> place; double end = 0;
+    std::vector<Foot> feet; std::vector<Morph> bare; std::vector<std::pair<int, int>> loads, chokes; std::array<std::array<Place, N>, 3> place; double end = 0;
     std::array<std::array<Seat, 2>, 3> seat {}; std::array<bool, N> cool {}; int players = 1; float ring = 2.15f;
 };
 
@@ -56,6 +57,7 @@ Script read (const char* path)
         else if (c == "ui") { Shot q { t, true, {}, 0, {} }; i >> q.pad >> q.view; s.shots.push_back (q); }
         else if (c == "morph") { double d; int k; i >> d >> k; s.morphs.push_back ({ t, t + d, k }); }
         else if (c == "bare") { double d; int k; i >> d >> k; s.bare.push_back ({ t, t + d, k }); }
+        else if (c == "pedal") { double d; float v; i >> d >> v; s.feet.push_back ({ t, t + d, v }); }
         else if (c == "style") { int k; i >> k; s.styles.push_back ({ t, k }); }
         else if (c == "load") { int a, b; i >> a >> b; s.loads.push_back ({ a, b }); }
         else if (c == "choke") { int g; i >> g; s.chokes.push_back ({ (int) t, g }); }
@@ -96,6 +98,8 @@ struct Params
         }
         for (auto& [id, v] : pending) if (! now.count (id) || now[id] != v) { now[id] = v; p.apvts.getParameter (id)->setValueNotifyingHost (v); }
         pending.clear();
+        float foot = 0; for (auto& f : s.feet) if (t >= f.t0) foot += (f.to - foot) * (t >= f.t1 ? 1.0f : ease ((t - f.t0) / (f.t1 - f.t0)));
+        p.hatPedal = foot;
     }
     std::map<juce::String, float> pending;
 };
@@ -246,6 +250,7 @@ struct Scene
     std::array<Place, N> now;
     static constexpr V kInkC { 0.80f, 0.86f, 0.92f }, kGlowC { 1.0f, 0.46f, 0.13f }, kBrass { 1.0f, 0.78f, 0.42f }, kCool { 0.16f, 0.58f, 1.0f }, kSteel { 0.52f, 0.82f, 1.0f };
     std::array<Seat, 2> seats {};
+    std::array<V, N> tone;  // 光の色。1 人のときは画面のパッドと同じ色分け、2 人のときは人ごとの色
 
     std::array<float, 3> project (V p) const { p = p - eye; const float d = std::max (0.05f, dot (p, fwd)); return { W * 0.5f + focal * dot (p, right) / d, H * 0.5f - focal * dot (p, up) / d, d }; }
     void line3 (V a, V b, V k, float w) { if (dot (a - eye, fwd) < 0.1f || dot (b - eye, fwd) < 0.1f) return; auto p = project (a), q = project (b); cv.line (p[0], p[1], q[0], q[1], k, w); }
@@ -328,7 +333,7 @@ struct Scene
                 for (int i = 1; i <= 20; ++i)
                 {
                     const float u = (float) i / 20; const V x = p * ((1 - u) * (1 - u)) + m * (2 * u * (1 - u)) + q * (u * u);
-                    const float d = (u - head) * 5; line3 (before, x, (s.cool[(size_t) a] ? kCool : kGlowC) * (amount * (0.35f + 1.6f * std::exp (-d * d))), 1.3f); before = x;
+                    const float d = (u - head) * 5; line3 (before, x, tone[(size_t) a] * (amount * (0.35f + 1.6f * std::exp (-d * d))), 1.3f); before = x;
                 }
             }
         }
@@ -353,7 +358,7 @@ struct Scene
             else for (int k = 0; k < 4; ++k) z += m[(size_t) k] * shapes.z[k][q][j];
             return p.c + u * (rr * std::cos (a)) + v * (rr * std::sin (a)) + n * z;
         };
-        const bool cool = s.cool[(size_t) i]; const V glow = cool ? kCool : kGlowC, brass = cool ? kSteel : kBrass, base = metal ? brass : kInkC;
+        const bool cool = s.cool[(size_t) i]; const V glow = tone[(size_t) i], brass = cool ? kSteel : kBrass, base = metal ? brass : kInkC;
         if (p.depth > 0.001f)  // 胴
         {
             const float ink = 0.13f * nearness; std::vector<std::array<float, 2>> quad (4);
@@ -368,7 +373,7 @@ struct Scene
                 }
         }
         std::vector<std::array<float, 2>> disc; disc.reserve (SEG); for (int j = 0; j < SEG; ++j) { auto x = project (point (rings, j)); disc.push_back ({ x[0], x[1] }); }
-        const V heat = metal ? mix (glow, brass, 0.6f) : glow;
+        const V heat = metal && s.players > 1 ? mix (glow, brass, 0.6f) : glow;
         cv.fill (disc, V { 0.016f, 0.019f, 0.024f } + heat * (0.20f * g * g + 0.30f * flash), p.kind == 2 && p.on ? 0.0f : metal ? 0.72f : 0.9f);
         const float rest = (p.on ? 0.20f : 0.12f) * nearness; const V hot = heat * (nearness * (0.95f * g * g + 0.9f * flash)) + (cool ? V { 0.7f, 0.88f, 1 } : V { 1, 0.85f, 0.7f }) * (0.5f * flash);
         for (int r = 1; r <= rings; ++r)
@@ -422,24 +427,31 @@ int frames (Script& s, const juce::File& dir, int from, int to, int step)
     RN64Processor p; p.setPlayConfigDetails (0, 2, SR, B); Params prm (p, s);
     std::unique_ptr<RN64Editor> ed;
     _setmode (_fileno (stdout), _O_BINARY);
-    auto cv = std::make_unique<Canvas>(); auto scene = std::make_unique<Scene> (Scene { s, motion, *cv, {}, {}, {}, {}, {}, 1, {} });
+    auto cv = std::make_unique<Canvas>(); auto scene = std::make_unique<Scene> (Scene { s, motion, *cv, {}, {}, {}, {}, {}, 1, {}, {}, {} });
     std::vector<unsigned char> out ((size_t) W * H * 3); juce::Random rnd (from + 1);
     for (int f = from; f < to; f += step)
     {
         const double t = f / FPS; size_t k = 0; while (k + 1 < s.shots.size() && s.shots[k + 1].t <= t + 1e-6) ++k;
         const auto& shot = s.shots[k]; const double t1 = k + 1 < s.shots.size() ? s.shots[k + 1].t : s.end, x = std::clamp ((t - shot.t) / std::max (0.1, t1 - shot.t), 0.0, 1.0);
+        prm.at (t);
+        for (int i = 0; i < N; ++i)
+        {
+            const auto q = soundColour (p, i); auto& v = scene->tone[(size_t) i];
+            if (s.players > 1) v = s.cool[(size_t) i] ? Scene::kCool : Scene::kGlowC;
+            else v = q == kPaper ? V { 0.95f, 0.90f, 0.80f } : q == kYellow ? V { 1.0f, 0.62f, 0.06f } : q == kViolet ? V { 0.50f, 0.34f, 1.0f } : q == kPink ? V { 1.0f, 0.36f, 0.62f } : V { 1.0f, 0.22f, 0.12f };
+        }
         const float dim = ease (t / 0.6) * (1 - ease ((t - (s.end - 1.6)) / 1.5));
         if (shot.ui)
         {
             if (! ed) ed.reset (new RN64Editor (p));
-            prm.at (t);
             for (int i = 0; i < N; ++i) p.motion[(size_t) i] = motion[(size_t) std::min (f, (int) (motion.size() / N) - 1) * N + (size_t) i];
             const bool knobs = shot.view == "knobs", all = shot.view == "all"; if (ed->selected != shot.pad) { ed->showBank (shot.pad / 16); ed->selectPad (shot.pad); }
             ed->timerCallback();
-            // 見出しの行 (名前のある所) は切り取り、パッドとつまみだけを写す。幅 : 高さ = 16 : 9
-            const float e = ease (x), w = 784, h = w * 9 / 16, left = knobs ? 1228 - w : all ? (1228 - w - 4) * e + 4 * (1 - e) : 4, top = 41;
+            // 見出しの行 (名前のある所) は写さない。pads = パッドとつまみの左 3 列、knobs = つまみの面と右の列、all = pads から引いて全体
+            constexpr float head = 38; const float e = all ? ease (x) : 0, full = (float) ed->getWidth(), tall = (float) ed->getHeight();
+            const float w = knobs ? 804 : 784 + (full - 784) * e, left = knobs ? full - w : 4 * (1 - e), top = (knobs ? head : 41) * (1 - e) + (0.5f * (head + tall) - full * 9 / 32) * e;
             juce::Image img (juce::Image::RGB, W, H, true, juce::SoftwareImageType());
-            { juce::Graphics g (img); g.fillAll (kSky); g.addTransform (juce::AffineTransform::translation (-left, -top).scaled (W / w)); ed->paintEntireComponent (g, true); }
+            { juce::Graphics g (img); g.fillAll (kSky); g.addTransform (juce::AffineTransform::translation (-left, -top).scaled (W / w)); ed->paintEntireComponent (g, true); g.setColour (kSky); g.fillRect (0.0f, 0.0f, full, head); }
             juce::Image::BitmapData d (img, juce::Image::BitmapData::readOnly);
             for (int y = 0; y < H; ++y) { auto* q = d.getLinePointer (y); for (int i = 0; i < W; ++i) for (int c = 0; c < 3; ++c) out[(size_t) (y * W + i) * 3 + (size_t) c] = (unsigned char) ((float) q[i * d.pixelStride + c] * dim); }
         }

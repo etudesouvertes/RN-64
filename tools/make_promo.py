@@ -97,7 +97,7 @@ def main():
     wav = os.path.join(work, 'audio.wav'); before = open(script, encoding='utf-8').read() if os.path.exists(script) and os.path.exists(wav) else None
     if a.which == 'duet': from promo_duet import duet
     s = duet() if a.which == 'duet' else solo(a.which == 'long'); write_script(s, script); print('%s: %.1f s, parts from %s' % (a.which, s.end, ['%.1f' % m for m in s.marks]))
-    heard = lambda text: text and [q for q in text.split('\n') if q.split(' ')[0] in ('on', 'ramp', 'load', 'choke', 'end')]
+    heard = lambda text: text and [q for q in text.split('\n') if q.split(' ')[0] in ('on', 'ramp', 'load', 'choke', 'pedal', 'end')]
     if heard(before) != heard(open(script, encoding='utf-8').read()):  # 音に関わる行が前と同じなら、音は作り直さない
         subprocess.run([EXE, script, 'audio', work], check=True, creationflags=LOW)
         y = master(np.fromfile(os.path.join(work, 'audio.f32'), '<f4').reshape(-1, 2).astype(float), s, -19.0 if a.which == 'duet' else -17.0)  # 2 台分の強打を抑えすぎないよう、デュオは低めにする

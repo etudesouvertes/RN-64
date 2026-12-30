@@ -71,6 +71,7 @@ def setup(s):
         s.do(f'ramp 0 p{NOTE[n] - 35:02d}_pan {p}')
     for i in range(8): s.do(f'ramp 0 p{53 + i:02d}_pan {-.62 + .06 * i:g}')
     s.do('ramp 0 p17_level 1.9'); s.do('ramp 0 p18_level 2.1'); s.do('ramp 0 gatetype 0'); s.do('ramp 0 gatetime 0.24'); s.do('ramp 0 roomtype 0')
+    s.do('ramp 0 human 0.35')  # 叩くたびに、打点と硬さを少し変える
 
 # ==== 1 人目: コープランド風。ハイハットの細かい表情、クロススティック、スプラッシュの不意打ち、オクタバン ====
 T1 = 148
@@ -143,7 +144,7 @@ def to_bonham(s, long):
 
 # ==== 2 人目: ボーナム風。重い三連のビート、手 2 つと足 1 つの三連符、素手のタム、ゴング ====
 T2 = 82
-def bon_beat(s, i, cym='h'):
+def bon_beat(s, i, cym='o'):  # ハイハットは半開き (ペダルは bonham で決める)
     H = ['X! . X X! . X X! . X X! . X', 'X! . X X! . X X! . X X! X, X']
     S = ['. . . s! . . . . . s! . .', '. . s; s! . s; . . s; s! . .', '. . . s! . . . s; . s! . s;', '. . s; s! . . . . . s! . s']
     K = ['k! . k . . k k! . k . . k', 'k! . k . k k . . k! . . k', 'k! k k . . k . . k! . k k', 'k! . . . k k k! . k . . .']
@@ -167,7 +168,7 @@ def bon_end(s):
     s.bar(76, 4, 'c!+t4! t4 t4 t4! t4 t4 t4! t4 t4 t4! t4 t4', 'k! . . k! . . k! . . k! . k'); s.bar(76, 4, 'd!+s! . . *t2! . . *t3! . . *t4! . .', 'k! . k . . k . . k k k k', to=60)
     s.bar(60, 2, 'c!+d! . . .', 'k! . . .')
 def bonham(s, long):
-    s.feel = (0, .011, .0055); s.do('style 1')
+    s.feel = (0, .011, .0055); s.do('style 1'); s.do('pedal 0.1 0.6')
     wide = ((14, 30, 4.0, .05, .9, .7), (-8, 34, 3.5, .05, .9, .7))
     snare = ((-34, 44, 1.9, 0, .55, .65), (-14, 46, 2.0, .1, .6, .65))
     floor = ((64, 26, 2.2, .5, .5, .6), (42, 30, 2.1, .4, .55, .6))
@@ -246,7 +247,7 @@ def phi_end(s, long):
         s.bar(T3, 4, 'c!+C! . . Z!+C! . . c!+s! . t0! t1 t2 t3 t4! t4 q! q', 'k! . . K! . . k! . k K k K k K k K', to=112)
     s.bar(100, 4, 'c!+C! . . . . . . .', 'k!+K! . . . . . . .'); s.put(s.bars[-1] + .6, 'g', .85); s.put(s.bars[-1] + .6, 'q', .8)
 def phillips(s, long):
-    s.feel = (0, 0, .0018); s.do('style 2')
+    s.feel = (0, 0, .0018); s.do('style 2'); s.do('pedal 0.1 0')
     wide = ((0, 34, 4.3, 0, .75, .75), (-14, 40, 3.7, 0, .75, .75))
     toms = ((30, 40, 2.5, .1, .8, .8), (6, 46, 2.3, .15, .75, .8))
     feet = ((-20, 9, 2.9, 0, .95, .45), (12, 13, 2.7, 0, .95, .45))
