@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Engine.h"
+#include "RepeatClock.h"
 
 // パッドごとのつまみ。ID は「p01_tune」の形。パッドを増やしても、前からあるつまみの ID は変わらない
 struct PadParamDef
@@ -47,6 +48,13 @@ public:
 
     // 画面から叩く (どのスレッドからでもよい)
     void strikeFromUI (int pad, float velocity) { uiStrike[(size_t) pad].store (velocity); }
+
+    // 音作りの補助: 選んでいるパッドを、テンポに合わせて繰り返し叩く。キットにも DAW の状態にも保存しない
+    static constexpr float kRepeatVelocity = 108 / 127.0f;
+    std::atomic<bool> repeatOn { false };
+    std::atomic<int> repeatPad { 0 }, repeatRate { 2 };
+    std::atomic<float> repeatBpm { 120.0f };  // DAW のテンポが分からないときに使う
+    std::atomic<float> hostBpm { 0.0f };      // DAW のテンポ (画面用)。0 = 分からない
 
     // キットとパッドのファイル (KitFile.h)。どれもメッセージスレッドから呼ぶ。
     // 戻り値は、うまくいけば空、だめなら理由 (そのときは何も変わらない)。notice には、読めたが知らせたいことが入る
@@ -99,6 +107,8 @@ private:
     std::atomic<float>* rawGateType = nullptr;
     std::atomic<float>* rawGateTime = nullptr;
     std::array<std::atomic<float>, kPads> uiStrike {};
+    RepeatClock repeat;
+    double fs = 48000;
     juce::SmoothedValue<float> outGain { 1.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RN64Processor)

@@ -82,6 +82,11 @@ private:
     std::array<float, rn64::kBanks> bankGlow {};
     int bank = 0;
     juce::Slider note { juce::Slider::LinearBar, juce::Slider::TextBoxLeft }, choke { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
+    // 音作りの補助: 選んでいるパッドを、テンポに合わせて繰り返し叩く (保存しない)
+    juce::TextButton repeatButton { "Repeat" };
+    juce::ComboBox repeatRate;
+    juce::Slider tempo { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
+    void showTempo();
     juce::Label mapLabel;
     std::array<Knob, kPadKnobs> padKnobs;     // 選んでいるパッドのつまみ。選び直すと、つなぎ先のパラメーターを替える
     int selected = -1;
@@ -89,6 +94,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     std::array<juce::File, 2> lastFolder;  // [0] パッド、[1] キット
     int shownNames = -1, shownLanguage = -1;
+    float shownHostBpm = 0;
     LanguageSwitch languageSwitch;
     juce::TooltipWindow tooltipWindow { this, 600 };
 

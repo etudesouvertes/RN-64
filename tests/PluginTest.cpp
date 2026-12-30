@@ -10,6 +10,7 @@ static bool report (const char* name, bool ok) { std::printf ("%-44s %s\n", name
 
 int main (int argc, char** argv)
 {
+    std::setvbuf (stdout, nullptr, _IONBF, 0);  // 途中で止まったとき、どこまで進んだか分かるように
     juce::ScopedJuceInitialiser_GUI gui;
     bool ok = true;
     RN64Processor a;
@@ -277,6 +278,72 @@ int main (int argc, char** argv)
 
     a.loadFactoryKit();
     a.loadFactoryPad (3, kit::Bell);
+    // テンポに合わせて叩く補助: 同じ時刻に MIDI で叩いたときと、1 サンプルも違わないこと
+    {
+        struct Head : juce::AudioPlayHead
+        {
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo i;
+                i.setBpm (bpm); i.setIsPlaying (playing); i.setPpqPosition (beat);
+                return i;
+            }
+            double bpm = 100, beat = 0;
+            bool playing = false;
+        };
+        auto run = [&] (bool repeat, Head* head, bool offline, const std::vector<int>& notes)
+        {
+            RN64Processor p;
+            p.prepareToPlay (48000, 512);
+            p.setNonRealtime (offline);
+            p.setPlayHead (head);
+            p.repeatPad = 5;
+            p.repeatRate = 3;  // 8 分音符
+            p.repeatOn = repeat;
+            juce::AudioBuffer<float> all (2, 512 * 200), b (2, 512);
+            if (head != nullptr) head->beat = 0.3;
+            for (int k = 0; k < 200; ++k)
+            {
+                juce::MidiBuffer m;
+                for (int at : notes) if (at / 512 == k) m.addEvent (juce::MidiMessage::noteOn (10, p.padNote (5), (juce::uint8) 108), at % 512);
+                p.processBlock (b, m);
+                if (head != nullptr && head->playing) head->beat += 512 * head->bpm / 60 / 48000;
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, k * 512, b, c, 0, 512);
+            }
+            p.setPlayHead (nullptr);
+            return all;
+        };
+        auto identical = [] (const juce::AudioBuffer<float>& x, const juce::AudioBuffer<float>& y)
+        {
+            for (int c = 0; c < 2; ++c) for (int i = 0; i < x.getNumSamples(); ++i) if (x.getSample (c, i) != y.getSample (c, i)) return false;
+            return x.getMagnitude (0, x.getNumSamples()) > 0.01f;
+        };
+        auto times = [] (double first, double step) { std::vector<int> t; for (double x = first; x < 512 * 200; x += step) t.push_back ((int) std::floor (x + 1e-6)); return t; };
+        Head stopped, playing;
+        playing.playing = true;
+        ok &= report ("repeat: own tempo (120)", identical (run (true, nullptr, false, {}), run (false, nullptr, false, times (0, 12000))));
+        ok &= report ("repeat: host tempo while stopped", identical (run (true, &stopped, false, {}), run (false, nullptr, false, times (0, 14400))));
+        ok &= report ("repeat: locked to the song position", identical (run (true, &playing, false, {}), run (false, nullptr, false, times (0.2 * 28800, 14400))));
+        ok &= report ("repeat: silent in offline renders", run (true, nullptr, true, {}).getMagnitude (0, 512 * 200) == 0.0f);
+
+        // 1 拍ちょうどのループでも、毎回叩く。きりの悪いテンポでも、抜けや二度打ちがない
+        RepeatClock loop, odd;
+        int loops = 0, odds = 0;
+        for (int k = 0; k < 10 * 48; ++k) loop.run (500, 24000, 1, 4 + (k % 48) / 48.0, [&] (int) { ++loops; });
+        double beat = 0;
+        for (int k = 0; k < 100000; ++k) { odd.run (64, 48000 * 60 / 133.7, 1.0 / 6, beat, [&] (int) { ++odds; }); beat += 64 * 133.7 / 60 / 48000; }
+        ok &= report ("repeat: no missed or doubled hits", loops == 10 && odds == (int) std::ceil (beat * 6 - 1e-6));
+
+        RN64Processor p;
+        juce::MemoryBlock before, after;
+        p.getStateInformation (before);
+        p.repeatOn = true; p.repeatPad = 9; p.repeatRate = 5; p.repeatBpm = 87;
+        p.getStateInformation (after);
+        ok &= report ("repeat: not part of the saved state", before == after);
+        { std::unique_ptr<juce::AudioProcessorEditor> window (p.createEditor()); p.repeatOn = true; }
+        ok &= report ("repeat: stops with the window", ! p.repeatOn.load());
+    }
+
     // 言語の設定は、試験用のファイルに書いて読み戻す (使っている人の設定には触らない)
     const auto settings = juce::File::createTempFile (".json");
     AppSettings::fileOverride() = settings;
@@ -347,7 +414,7 @@ int main (int argc, char** argv)
             int n = 0;
             for (auto& [c, tip] : tips())
             {
-                if (! c->isVisible() || ! (tip.startsWith ("Material") || tip.startsWith ("React") || tip.startsWith ("D06") || tip.startsWith ("Choke") || tip.startsWith ("Gate Type")) || dynamic_cast<juce::Label*> (c) != nullptr) continue;
+                if (! c->isVisible() || ! (tip.startsWith ("Material") || tip.startsWith ("React") || tip.startsWith ("D06") || tip.startsWith ("Choke") || tip.startsWith ("Gate Type") || tip.startsWith ("Repeat\n")) || dynamic_cast<juce::Label*> (c) != nullptr) continue;
                 window->displayTip (ed->localPointToGlobal (ed->getLocalArea (c, c->getLocalBounds()).getCentre()), tip);
                 snap (file.getSiblingFile (juce::String ("tip_") + (id == Lang::Id::ja ? "ja" : "en") + juce::String (++n) + ".png"));
             }

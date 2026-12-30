@@ -154,6 +154,8 @@ void RN64Processor::pushParams()
 
 void RN64Processor::prepareToPlay (double sampleRate, int)
 {
+    fs = sampleRate;
+    repeat.reset();
     outGain.reset (sampleRate, 0.02);
     pushParams();
     outGain.setCurrentAndTargetValue (rawOutput->load());
@@ -180,12 +182,39 @@ void RN64Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     auto* L = buffer.getWritePointer (0);
     auto* R = buffer.getWritePointer (1);
     int pos = 0;
+    auto renderTo = [&] (int at) { engine.render (L + pos, R + pos, at - pos); pos = at; };
+
+    // 音作りの補助。書き出し (実時間でない処理) では鳴らさない
+    double bpm = 0, songBeat = -std::numeric_limits<double>::infinity();
+    if (auto* head = getPlayHead())
+        if (const auto info = head->getPosition())
+        {
+            bpm = info->getBpm().orFallback (0.0);
+            if (info->getIsPlaying() && bpm > 0) songBeat = info->getPpqPosition().orFallback (songBeat);
+        }
+    hostBpm = (float) bpm;
+    std::array<int, 64> hits;
+    size_t hitCount = 0, nextHit = 0;
+    if (repeatOn.load() && ! isNonRealtime() && n > 0)
+        repeat.run (n, fs * 60 / juce::jlimit (20.0, 999.0, bpm > 0 ? bpm : (double) repeatBpm.load()),
+                    RepeatClock::kRates[(size_t) juce::jlimit (0, (int) RepeatClock::kRates.size() - 1, repeatRate.load())].beats, songBeat,
+                    [&] (int at) { if (hitCount < hits.size()) hits[hitCount++] = at; });
+    else repeat.reset();
+    auto repeatUntil = [&] (int end)
+    {
+        while (nextHit < hitCount && hits[nextHit] <= end)
+        {
+            renderTo (hits[nextHit++]);
+            strike (juce::jlimit (0, kPads - 1, repeatPad.load()), kRepeatVelocity);
+        }
+    };
+
     for (const auto meta : midi)
     {
         const auto m = meta.getMessage();
         const int at = juce::jlimit (pos, n, meta.samplePosition);
-        engine.render (L + pos, R + pos, at - pos);
-        pos = at;
+        repeatUntil (at);
+        renderTo (at);
         if (m.isNoteOn())
         {
             for (int p = 0; p < kPads; ++p)
@@ -193,7 +222,8 @@ void RN64Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         }
         else if (m.isAllSoundOff()) engine.reset();
     }
-    engine.render (L + pos, R + pos, n - pos);
+    repeatUntil (n);
+    renderTo (n);
     outGain.applyGain (buffer, n);
 
     for (int p = 0; p < kPads; ++p)

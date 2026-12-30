@@ -88,7 +88,7 @@ void RN64Editor::Look::drawLinearSlider (juce::Graphics& g, int, int, int, int, 
     g.setColour (kPaper);
     g.fillRect (r);
     g.setColour (kSky);
-    g.fillRect (r.withWidth (r.getWidth() * (float) s.valueToProportionOfLength (s.getValue())));
+    if (s.isEnabled()) g.fillRect (r.withWidth (r.getWidth() * (float) s.valueToProportionOfLength (s.getValue())));
     g.setColour (kInk);
     g.drawRect (r, 2.0f);
 }
@@ -283,6 +283,12 @@ void RN64Editor::applyLanguage()
     set (mapLabel, noteTip);
     set (choke, tr ("Choke\n止め合いの番号。同じ番号のパッドは、叩くと互いの音を止める（閉じたハイハットが、開いたハイハットを止めるように）。横にドラッグして変える",
                     "Choke\nChoke group. Hitting a pad stops the others with the same number, as a closed hi-hat stops an open one. Drag sideways to change"));
+    set (repeatButton, tr ("Repeat\n選んでいるパッドを、テンポに合わせて繰り返し叩く。音を作るときの補助で、キットにも DAW のプロジェクトにも保存しない。画面を閉じると止まり、書き出しでは鳴らない",
+                           "Repeat\nKeeps hitting the selected pad in time while you shape its sound. Not saved with kits or the DAW project. Stops when you close this window, and stays silent in offline renders"));
+    set (repeatRate, tr ("Repeat Rate\n叩く間隔（T = 3 連）。DAW の再生中は、曲の拍の位置に合わせる",
+                         "Repeat Rate\nTime between hits (T = triplet), locked to the beat while the DAW plays"));
+    set (tempo, tr ("Tempo\nRepeat のテンポ。DAW の中では DAW のテンポに合わせる。分からないとき（スタンドアロンなど）は、横にドラッグするか、ダブルクリックで数を入れる",
+                    "Tempo\nTempo for Repeat. Follows the DAW when there is one; otherwise (as in the standalone app) drag sideways, or double-click to type a number"));
     set (kitButton, tr ("Kit\nキット（64 パッドと全体のつまみ）の保存と読み込み。読み込みは 1 回分だけ元に戻せる",
                         "Kit\nSave or open a kit (all 64 pads and the global knobs). The last load can be undone"));
     set (padButton, tr ("Pad\n選んでいるパッドの音の保存と読み込み。最初から入っている 64 の音も選べる",
@@ -303,7 +309,8 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
     for (size_t i = 0; i < global.size(); ++i) { setUpKnob (global[i], kGlobalKnobs[i].second); attach (global[i], kGlobalKnobs[i].first); }
     for (int i = 0; i < rn64::kRooms; ++i) roomType.addItem (rn64::kRoomSpecs[(size_t) i].name, i + 1);
     for (int i = 0; i < rn64::kGates; ++i) gateType.addItem (rn64::kGateNames[(size_t) i], i + 1);
-    for (auto* c : { &roomType, &gateType })
+    for (size_t i = 0; i < RepeatClock::kRates.size(); ++i) repeatRate.addItem (RepeatClock::kRates[i].name, (int) i + 1);
+    for (auto* c : { &roomType, &gateType, &repeatRate })
     {
         c->setWantsKeyboardFocus (false);
         c->setMouseClickGrabsKeyboardFocus (false);
@@ -313,7 +320,7 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
     roomTypeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "roomtype", roomType);
     for (size_t i = 0; i < kPadKnobs; ++i) setUpKnob (padKnobs[i], padParamDefs()[i].name);
     for (int i = 0; i < RN64Processor::kPads; ++i) addChildComponent (*pads.emplace_back (std::make_unique<PadView> (*this, i)));
-    for (auto* b : { &kitButton, &padButton })
+    for (auto* b : { &kitButton, &padButton, &repeatButton })
     {
         b->setWantsKeyboardFocus (false);
         b->setMouseClickGrabsKeyboardFocus (false);
@@ -329,7 +336,7 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
         addAndMakeVisible (b);
     }
     // 選んでいるパッドの MIDI ノートと、止め合いの番号。横にドラッグするか、ダブルクリックで数を打つ
-    for (auto* sl : { &note, &choke })
+    for (auto* sl : { &note, &choke, &tempo })
     {
         sl->setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
         sl->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
@@ -345,6 +352,18 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
     choke.valueFromTextFunction = firstNumber;
     note.onValueChange = [this] { proc.setPadNote (selected, (int) note.getValue()); };
     choke.onValueChange = [this] { proc.setPadChoke (selected, (int) choke.getValue()); };
+    // 音作りの補助。切ってから始まり、画面を閉じると止まる
+    repeatButton.setClickingTogglesState (true);
+    repeatButton.onClick = [this] { proc.repeatOn = repeatButton.getToggleState(); };
+    repeatRate.setSelectedId (proc.repeatRate.load() + 1, juce::dontSendNotification);
+    repeatRate.onChange = [this] { proc.repeatRate = repeatRate.getSelectedId() - 1; };
+    tempo.setRange (40, 240, 1);
+    tempo.textFromValueFunction = [this] (double v) { const float host = proc.hostBpm.load(); return juce::String (host > 0 ? juce::roundToInt (host) : (int) v) + " BPM"; };
+    tempo.valueFromTextFunction = [] (const juce::String& t) { return t.getDoubleValue(); };
+    tempo.setValue (proc.repeatBpm.load(), juce::dontSendNotification);
+    tempo.setDoubleClickReturnValue (false, 0);
+    tempo.onValueChange = [this] { proc.repeatBpm = (float) tempo.getValue(); };
+    showTempo();
     mapLabel.setText ("MIDI", juce::dontSendNotification);
     mapLabel.setJustificationType (juce::Justification::centred);
     mapLabel.setFont (textFont (14.0f, false));
@@ -364,7 +383,19 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
     startTimerHz (40);
 }
 
-RN64Editor::~RN64Editor() { setLookAndFeel (nullptr); }
+RN64Editor::~RN64Editor()
+{
+    proc.repeatOn = false;  // 止めるボタンが見えなくなるので
+    setLookAndFeel (nullptr);
+}
+
+// DAW のテンポが分かるときは、それを見せるだけにする
+void RN64Editor::showTempo()
+{
+    shownHostBpm = proc.hostBpm.load();
+    tempo.setEnabled (shownHostBpm <= 0);
+    tempo.updateText();
+}
 
 void RN64Editor::setUpKnob (Knob& k, const juce::String& name)
 {
@@ -388,6 +419,7 @@ void RN64Editor::selectPad (int pad)
 {
     if (pad == selected) return;
     selected = pad;
+    proc.repeatPad = pad;
     for (size_t i = 0; i < kPadKnobs; ++i) attach (padKnobs[i], padParamId (pad, padParamDefs()[i].id));
     refreshMapping();
     tintKnobs();
@@ -507,6 +539,7 @@ void RN64Editor::timerCallback()
 {
     refreshNames();
     if (Lang::version() != shownLanguage) applyLanguage();  // ほかの RN-64 で切り替えたときも
+    if (proc.hostBpm.load() != shownHostBpm) showTempo();
     std::array<float, rn64::kBanks> most {};
     for (auto& v : pads)
     {
@@ -565,7 +598,11 @@ void RN64Editor::resized()
     kitButton.setBounds (kMargin + 4 * (kPadW + kGap) - kGap - 160, 9, 160, 26);
     for (int i = 0; i < rn64::kBanks; ++i) bankButtons[(size_t) i].setBounds (kMargin + 192 + i * 33, 9, 30, 26);
     padButton.setBounds (kPanelX + kPanelW - 84, 9, 84, 26);
-    languageSwitch.setBounds (kSideX + kSideW - 70, 9, 68, 26);
+    // 右の列の上: テンポに合わせて叩く補助 (どのパッドにも共通)。言語の切り替えは右下の隅
+    repeatButton.setBounds (kSideX + 2, 9, 74, 26);
+    repeatRate.setBounds (kSideX + 80, 9, 72, 26);
+    tempo.setBounds (kSideX + 156, 9, 75, 23);
+    languageSwitch.setBounds (kSideX + kSideW - 58, getHeight() - kMargin - 24, 58, 26);
     const int rowH = (getHeight() - kMargin - kHead + kGap) / 4;
     for (int p = 0; p < (int) pads.size(); ++p)
         pads[(size_t) p]->setBounds (kMargin + (p % 4) * (kPadW + kGap), kHead + (3 - (p % rn64::kBank) / 4) * rowH, kPadW, rowH - kGap);
