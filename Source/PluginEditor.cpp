@@ -309,8 +309,8 @@ void RN64Editor::applyLanguage()
                      "Hat Pedal\nHi-hat pedal: up is open, down is closed. Works while the hat is ringing. MIDI CC4 moves it (0 = open, 127 = closed). It acts on pads with Pedal turned up (only Open Hat at first). Not saved"));
     set (kitButton, tr ("Kit\nキット（64 パッドと全体のつまみ）の保存と読み込み。読み込みは 1 回分だけ元に戻せる",
                         "Kit\nSave or open a kit (all 64 pads and the global knobs). The last load can be undone"));
-    set (padButton, tr ("Pad\n選んでいるパッドの音の保存と読み込み。最初から入っている 64 の音も選べる",
-                        "Pad\nSave or open the sound of the selected pad, or pick one of the 64 factory sounds"));
+    set (padButton, tr ("Pad\n選んでいるパッドの音の保存と読み込み、コピーと入れ替え。Copy pad のあとで別のパッドを選ぶと、貼り付けか入れ替えができる。MIDI ノートは場所に残る。内蔵の音も選べる",
+                        "Pad\nSave, open, copy or swap the sound of the selected pad. After Copy pad, select another pad to paste or swap. MIDI notes stay in place. The built-in sounds are here too"));
     for (int i = 0; i < rn64::kBanks; ++i)
         set (bankButtons[(size_t) i], "Bank " + juce::String::charToString ((juce::juce_wchar) ('A' + i)) + "\n"
              + tr ("この面の 16 パッドを出す（← → キーでも切り替え）。その面が鳴っている間は赤くなる",
@@ -517,7 +517,7 @@ void RN64Editor::showKitMenu()
     juce::PopupMenu m;
     m.addItem ("Save kit...", [this] { chooseFile (true, true); });
     m.addItem ("Open kit...", [this] { chooseFile (true, false); });
-    m.addItem ("Undo last load", proc.canUndoLoad(), false, [this] { proc.undoLoad(); refreshNames(); });
+    m.addItem ("Undo last load, paste or swap", proc.canUndoLoad(), false, [this] { proc.undoLoad(); refreshNames(); });
     m.addSeparator();
     m.addSectionHeader ("Built-in kits");
     m.addItem ("Factory Kit", [this] { proc.loadFactoryKit(); refreshNames(); });
@@ -545,9 +545,21 @@ void RN64Editor::showPadMenu()
         factory.addSubMenu (k.name, sub);
     }
     m.addSectionHeader (padLabel (selected) + "  " + proc.padName (selected));
+    m.addItem ("Copy pad", [this] { proc.copyPad (selected); });
+    if (const int from = proc.copiedPad(); from >= 0)
+    {
+        m.addItem ("Paste " + padLabel (from) + "  " + proc.copiedName(), [this] { proc.pastePad (selected); refreshNames(); });
+        m.addItem ("Swap with " + padLabel (from) + "  " + proc.padName (from), from != selected, false, [this, from] { proc.swapPads (selected, from); refreshNames(); });
+    }
+    else
+    {
+        m.addItem ("Paste", false, false, [] {});
+        m.addItem ("Swap with the copied pad", false, false, [] {});
+    }
+    m.addSeparator();
     m.addItem ("Save pad...", [this] { chooseFile (false, true); });
     m.addItem ("Open pad...", [this] { chooseFile (false, false); });
-    m.addItem ("Undo last load", proc.canUndoLoad(), false, [this] { proc.undoLoad(); refreshNames(); });
+    m.addItem ("Undo last load, paste or swap", proc.canUndoLoad(), false, [this] { proc.undoLoad(); refreshNames(); });
     m.addSeparator();
     m.addSubMenu ("Factory sounds", factory);
     addFiles (m, false, [this] (juce::File f) { useFile (false, false, f); });

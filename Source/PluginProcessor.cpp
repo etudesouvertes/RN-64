@@ -502,6 +502,43 @@ void RN64Processor::loadPreset (int pad, const rn64::PadPreset& from)
     setPadName (pad, from.name);
 }
 
+RN64Processor::PadContent RN64Processor::snapshot (int pad) const
+{
+    PadContent c;
+    for (size_t i = 0; i < kPadKnobs; ++i) c.value[i] = padParam (pad, padParamDefs()[i].id)->getValue();  // 範囲はどのパッドも同じ
+    c.name = padName (pad);
+    c.choke = padChoke (pad);
+    c.out = padOut (pad);
+    c.mute = padParam (pad, "mute")->getValue() > 0.5f;
+    return c;
+}
+
+void RN64Processor::place (int pad, const PadContent& c, bool withMute)
+{
+    auto set = [] (juce::RangedAudioParameter* p, float v) { if (p->getValue() != v) p->setValueNotifyingHost (v); };
+    for (size_t i = 0; i < kPadKnobs; ++i) set (padParam (pad, padParamDefs()[i].id), c.value[i]);
+    if (withMute) set (padParam (pad, "mute"), c.mute ? 1.0f : 0.0f);
+    setPadChoke (pad, c.choke);
+    setPadOut (pad, c.out);
+    setPadName (pad, c.name);
+}
+
+void RN64Processor::pastePad (int pad)
+{
+    if (copiedFrom < 0) return;
+    keepForUndo();
+    place (pad, copied, false);
+}
+
+void RN64Processor::swapPads (int a, int b)
+{
+    if (a == b) return;
+    keepForUndo();
+    const auto first = snapshot (a), second = snapshot (b);
+    place (a, second, true);
+    place (b, first, true);
+}
+
 void RN64Processor::undoLoad()
 {
     if (! canUndoLoad()) return;

@@ -486,6 +486,39 @@ int main (int argc, char** argv)
         ok &= report ("built-in kits have a sane level", sound);
     }
 
+    // パッドのコピーと入れ替え
+    {
+        RN64Processor p;
+        auto sounds = [&p] (int pad, const rn64::PadPreset& want)
+        {
+            bool match = p.padName (pad) == want.name && p.padChoke (pad) == want.choke;
+            for (auto& d : padParamDefs()) match &= std::abs (p.apvts.getRawParameterValue (padParamId (pad, d.id))->load() - want.p.*d.field) < 1e-3f * (1 + std::abs (want.p.*d.field));
+            return match;
+        };
+        const auto& f = rn64::factoryKit();
+        const int hat = kit::OpenHat, far = 40;  // 別の面へ
+        auto* mute = p.apvts.getParameter (padParamId (hat, "mute"));
+        mute->setValueNotifyingHost (1);
+        p.setPadOut (hat, 4);
+        p.pastePad (far);  // 写す前は、何もしない
+        bool good = p.copiedPad() == -1 && sounds (far, f[(size_t) far]);
+        p.copyPad (hat);
+        p.loadFactoryPad (hat, kit::Kick);  // 写したあとで元を変えても、写した時点の音が入る
+        p.pastePad (far);
+        good &= sounds (far, f[(size_t) hat]) && p.padNote (far) == f[(size_t) far].note && p.padOut (far) == 4 && p.apvts.getRawParameterValue (padParamId (far, "mute"))->load() == 0.0f;
+        p.undoLoad();
+        good &= sounds (far, f[(size_t) far]) && p.padOut (far) == 0;
+        ok &= report ("a pad can be copied to another bank", good);
+
+        p.loadFactoryPad (hat, hat);
+        p.swapPads (hat, far);
+        const bool moved = sounds (far, f[(size_t) hat]) && sounds (hat, f[(size_t) far]) && p.padNote (hat) == f[(size_t) hat].note && p.padNote (far) == f[(size_t) far].note
+                        && p.padOut (far) == 4 && p.padOut (hat) == 0 && mute->getValue() < 0.5f && p.apvts.getRawParameterValue (padParamId (far, "mute"))->load() > 0.5f;
+        p.swapPads (hat, far);
+        p.swapPads (hat, hat);
+        ok &= report ("two pads can be swapped and swapped back", moved && sounds (hat, f[(size_t) hat]) && sounds (far, f[(size_t) far]) && p.padOut (hat) == 4 && p.padOut (far) == 0 && mute->getValue() > 0.5f);
+    }
+
     // ハイハットのペダル: CC4 で閉じると余韻が縮む。演奏の操作なので、保存しない
     {
         auto tail = [&] (int cc, int pad)

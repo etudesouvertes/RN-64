@@ -71,8 +71,15 @@ public:
     void loadExtraKit (int index);  // rn64::extraKits() の番号
     void loadFactoryPad (int pad, int source) { loadPreset (pad, rn64::factoryKit()[(size_t) source]); }
     void loadPreset (int pad, const rn64::PadPreset& from);
+    // パッドのコピー・貼り付け・入れ替え。音・名前・止め合い・出口が動き、MIDI ノートだけは場所に残る。
+    // コピーは写した時点の内容を覚える。貼り付けではミュートを変えない
+    void copyPad (int pad) { copied = snapshot (pad); copiedFrom = pad; }
+    int copiedPad() const { return copiedFrom; }  // -1 = まだない
+    juce::String copiedName() const { return copied.name; }
+    void pastePad (int pad);
+    void swapPads (int a, int b);
     bool canUndoLoad() const { return ! undoState.isEmpty(); }
-    void undoLoad();  // 最後の読み込みの前に戻す。もう一度呼ぶと、読み込んだ後に戻る
+    void undoLoad();  // 最後の読み込み・貼り付け・入れ替えの前に戻す。もう一度呼ぶと、した後に戻る
 
     juce::String kitName() const { const juce::ScopedLock l (nameLock); return kit; }
     // ノートと止め合いは、音ではなくパッドの位置に付く。DAW から動かすつまみではなく、キットと DAW の状態に保存する
@@ -96,6 +103,11 @@ private:
     void setNames (const juce::String& kitName, const std::array<juce::String, kPads>&);
     void setPadName (int pad, const juce::String&);
     void setFactoryMapping();
+    struct PadContent { std::array<float, kPadKnobs> value {}; juce::String name; int choke = 0, out = 0; bool mute = false; };
+    PadContent snapshot (int pad) const;
+    void place (int pad, const PadContent&, bool withMute);
+    PadContent copied;
+    int copiedFrom = -1;
     void keepForUndo() { undoState.reset(); getStateInformation (undoState); }
 
     juce::CriticalSection nameLock;  // DAW は、画面とは別のスレッドで状態を読み書きすることがある
