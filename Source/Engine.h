@@ -56,6 +56,7 @@ struct PadParams
     float room = 1;         // 部屋の響きへ送る量
     float gate = 0;         // ゲートリバーブへ送る量
     float cut = 0;          // ゲートが閉じるとき、パッド自身の余韻も切る度合い
+    float pedal = 0;        // ハイハットのペダルが効く度合い
 
     bool operator== (const PadParams&) const = default;
 };
@@ -207,6 +208,8 @@ public:
         dt = (float) (1.0 / fs);
         bendDecay = (float) std::exp (-1.0 / (0.035 * fs));
         wireRelease = (float) std::exp (-1.0 / (0.030 * fs));
+        clashRelease = (float) std::exp (-1.0 / (0.004 * fs));
+        clashCoef = (float) std::exp (-2.0 * kPi * 5000.0 / fs);
         hpCoef = (float) std::exp (-2.0 * kPi * 1800.0 / fs);
         lpCoef = 1.0f - (float) std::exp (-2.0 * kPi * std::min (9000.0, 0.4 * fs) / fs);
         dirty = true;
@@ -219,7 +222,7 @@ public:
         std::fill (std::begin (v), std::end (v), 0.0f);
         std::fill (std::begin (airQ), std::end (airQ), 0.0f);
         std::fill (std::begin (airV), std::end (airV), 0.0f);
-        u = bendEnv = wireEnv = hpState = hpPrev = lpState = 0;
+        u = clashEnv = clashHp = clashPrev = bendEnv = wireEnv = hpState = hpPrev = lpState = 0;
         pulsePos = pulseLen = tipPos = tipLen = 0;
         awake = highAwake = false;
         sinceHit = holdLeft = 0;
@@ -248,6 +251,7 @@ public:
         lin (now.density, target.density); lin (now.shimmer, target.shimmer);
         lin (now.tube, target.tube); lin (now.room, target.room);
         lin (now.gate, target.gate); lin (now.cut, target.cut);
+        lin (now.pedal, target.pedal);
         now.react = target.react;
         dirty = false;
         return true;
@@ -297,7 +301,7 @@ public:
             mob += 0.5 * (double) phcRaw[i] * phc[i] * dt;
         }
         updateHigh (m, top, logTune, loss, s);
-        if (now.shimmer > 0) updateMixer();
+        if (now.shimmer > 0 || now.pedal > 0) updateMixer();
         if (now.tube > 0) updateTube (m, top);
         const double a = (now.pan + 1) * 0.25 * kPi;
         gainL = now.level * (float) (std::cos (a) * std::sqrt (2.0));
@@ -343,9 +347,9 @@ public:
         }
         const float b = 1.0f + bendRange * bendEnv;
         bendEnv *= bendDecay;
-        if (now.shimmer > 0) shimmer (b * b);
+        if (mixing > 0) shimmer (b * b);
         if (now.tube > 0) driveTube (b * b, slow * dt);
-        const __m256 b2 = _mm256_set1_ps (b * b), fs8 = _mm256_set1_ps (F * dt), ck = _mm256_set1_ps (chokeMul);
+        const __m256 b2 = _mm256_set1_ps (b * b), fs8 = _mm256_set1_ps (F * dt), ck = _mm256_set1_ps (chokeMul * pedalMul);
         __m256 au = _mm256_setzero_ps();
         for (int i = 0; i < modes; i += 8)
         {
@@ -386,10 +390,21 @@ public:
         float y = hsum (ay) * (1 - kAirMask * now.tube);  // 筒のある太鼓では、皮の雑多な倍音より筒の音が前に出る
         if (now.tube > 0) for (int k = 0; k < kAir; ++k) y += airOut[k] * airV[k];
         if (now.wires > 0) y += wireNoise (y);
+        if (clash > 0) y += clashNoise (y);
         return y;
     }
 
-    void beginChunk() { bendRange = std::pow (2.0f, now.bend / 12.0f) - 1.0f; }
+    // closed: ハイハットのペダル (0 = 開く、1 = 閉じる)。踏むほど、2 枚のシンバルが押さえ合って余韻が縮み、
+    // 半開きでは、隙間より大きく揺れたときにぶつかり合って「ジリジリ」と鳴る。鳴っている板の減衰を変えるので、鳴っている途中で踏んでも効く
+    void beginChunk (float closed, float rattle)
+    {
+        bendRange = std::pow (2.0f, now.bend / 12.0f) - 1.0f;
+        const float c = now.pedal * closed;
+        pedalMul = c > 0 && now.decay > kClosedDecay ? (float) std::exp (-2 * 6.9078 / now.decay * (std::pow ((double) now.decay / kClosedDecay, (double) c) - 1) * dt) : 1.0f;
+        mixing = now.shimmer * now.shimmer + kClosedMix * c;
+        clash = rattle * kClash * 4 * c * (1 - c);
+        gap = kGap * (1 - c);
+    }
 
     // 鳴り終わったら眠る。結合の力で起こすのは Engine の側
     void sleepIfQuiet()
@@ -584,7 +599,7 @@ private:
             B1 = _mm256_fmadd_ps (_mm256_load_ps (mixer[3] + i), w, B1);
             S = _mm256_fmadd_ps (_mm256_load_ps (mixer[4] + i), q0, S);
         }
-        const float half = 0.5f * kShimmerRate * dt * now.shimmer * now.shimmer * hsum (S);
+        const float half = 0.5f * kShimmerRate * dt * mixing * hsum (S);
         if (std::abs (half) < 1e-6f) return;
         const float k = 2 * half / (1 + half * half);
         const float a0 = hsum (A0), b0 = hsum (B0), a1 = hsum (A1), b1 = hsum (B1);
@@ -614,6 +629,17 @@ private:
         return lpState * std::min (wireEnv, 6.0f) * now.wires * 2.0f;
     }
 
+    // 半開きのシンバルどうしがぶつかる音: 揺れが隙間を超えた瞬間だけ、高い雑音を出す。出力に足すだけで、板には返さない
+    float clashNoise (float y)
+    {
+        clashEnv = std::max (std::max (0.0f, std::abs (y) - gap), clashEnv * clashRelease);
+        rng = rng * 1664525u + 1013904223u;
+        const float n = (float) (std::int32_t) rng * (1.0f / 2147483648.0f);
+        clashHp = clashCoef * (clashHp + n - clashPrev);
+        clashPrev = n;
+        return clashHp * std::min (clashEnv, 12.0f) * clash;
+    }
+
     alignas (32) float q[kAllModes] {}, v[kAllModes] {}, c1[kAllModes] {}, c2[kAllModes] {}, omega2[kAllModes] {};  // 前の kModes 個がふつうのモード、後ろが皮の高い響き
     alignas (32) float phs[kAllModes] {}, php[kAllModes] {}, phc[kModes] {}, phcRaw[kModes] {};
     static constexpr double kHighLevel = 0.6;   // 皮の高い響きの量と、バチ先の硬い当たりの量。どちらも耳で選んだ値 (2026-12-29)
@@ -629,6 +655,9 @@ private:
     alignas (32) float volume[kModes] {};
     static constexpr int kMix = 5;
     static constexpr double kThin = 1500;           // Hz
+    static constexpr float kClosedDecay = 0.2f;     // ペダルを踏み切ったときの余韻 (秒)。Closed Hat と同じ
+    static constexpr float kClosedMix = 0.3f;
+    static constexpr float kGap = 0.8f, kClash = 0.5f;  // 開いたときの隙間 (板の揺れの大きさで) と、ぶつかる音の量。量は耳で選んだ値 (2026-12-30)
     static constexpr float kShimmerRate = 4.8e10f;  // Shimmer 100 % で、揺れ 1 あたりの回す速さ (ラジアン/秒)
     alignas (32) float mixer[kMix][kModes] {};
     int modes = kMinModes, high = 0;
@@ -637,7 +666,7 @@ private:
     float dt = 1.0f / 48000;
     bool dirty = true, highAwake = false;
     int pulsePos = 0, pulseLen = 0, tipPos = 0, tipLen = 0;
-    float chokeMul = 1;
+    float chokeMul = 1, pedalMul = 1, mixing = 0, clash = 0, gap = 0, clashEnv = 0, clashRelease = 0, clashCoef = 0, clashHp = 0, clashPrev = 0;  // mixing: Shimmer とペダルを合わせた、響きの混ざりやすさ
     int sinceHit = 0, holdLeft = 0;
     float body = 1;
     bool shutting = false;
@@ -667,6 +696,7 @@ public:
         coupling = couplingTarget;
         link = linkTarget;
         react = reactTarget;
+        pedal = pedalTarget;
         openTarget = open = 0;
         chunkLeft = 0;
         stale = true;
@@ -681,6 +711,9 @@ public:
     void setLink (float l) { linkTarget = std::clamp (l, 0.0f, 1.0f); }
     // 0 = 結合はいつも同じ強さ、1 = ふだんは閉じていて、叩いた瞬間だけ開く
     void setReact (float r) { reactTarget = std::clamp (r, 0.0f, 1.0f); }
+    // ハイハットのペダル。0 = 開く、1 = 閉じる
+    void setPedal (float c) { pedalTarget = std::clamp (c, 0.0f, 1.0f); }
+    float pedalRattle = 1;  // 試験用: 半開きでぶつかる音の倍率
     void strike (int p, float velocity)
     {
         if (p < 0 || p >= size()) return;
@@ -908,10 +941,12 @@ private:
             if (std::abs (linkTarget - link) < 1e-4f) link = linkTarget;
             changed = true;
         }
+        pedal += (1.0f - std::exp (-(float) kChunk / (0.008f * (float) fs))) * (pedalTarget - pedal);
+        if (std::abs (pedalTarget - pedal) < 1e-4f) pedal = pedalTarget;
         for (auto& p : pads)
         {
             if (p.glide()) { p.updateModes(); changed = true; }
-            p.beginChunk();
+            p.beginChunk (pedal, pedalRattle);
             const bool was = p.awake;
             if (was) p.sleepIfQuiet();
             if (p.awake != was) busStale = true;
@@ -954,6 +989,7 @@ private:
     float solvedFor = -1;
     bool coupled = false;
     float coupling = 0, couplingTarget = 0, link = 0, linkTarget = 0, gNow = 1;
+    float pedal = 0, pedalTarget = 0;
     float react = 0, reactTarget = 0, open = 0, openTarget = 0, openRelease = 0, openAttack = 0;
     double fs = 48000;
     int chunkLeft = 0;
@@ -983,7 +1019,7 @@ inline const std::array<PadPreset, kKitPads>& factoryKit()
         { "Low Tom",    43, { .tune = 98,   .material = 0,     .decay = 1.0f,  .tone = 0.33f, .hardness = 0.48f, .position = 0.22f, .mass = 0.4f,  .bend = 3,    .wires = 0,     .level = 1.35f,     .pan = 0.2f,   .send = 1,    .react = 0.8f } },
         { "Pedal Hat",  44, { .tune = 115,  .material = 1,     .decay = 0.12f, .tone = 1,     .hardness = 0.9f,  .position = 0.6f,  .mass = 0.4f,  .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.9f,  .level = 1.25f, .pan = 0.25f,  .send = 0.3f, .react = 0 }, 1 },
         { "Mid Tom",    45, { .tune = 131,  .material = 0,     .decay = 0.85f, .tone = 0.36f, .hardness = 0.5f,  .position = 0.22f, .mass = 0.4f,  .bend = 3,    .wires = 0,     .level = 1.7f,     .pan = 0,      .send = 1,    .react = 0.8f } },
-        { "Open Hat",   46, { .tune = 120,  .material = 1,     .decay = 1.3f,  .tone = 0.86f, .hardness = 1,     .position = 0.75f, .mass = 0.4f,  .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.5f,  .level = 0.6f,  .pan = 0.25f,  .send = 0.6f, .react = 0.2f }, 1 },
+        { "Open Hat",   46, { .tune = 120,  .material = 1,     .decay = 1.3f,  .tone = 0.86f, .hardness = 1,     .position = 0.75f, .mass = 0.4f,  .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.5f,  .level = 0.6f,  .pan = 0.25f,  .send = 0.6f, .react = 0.2f, .pedal = 1 }, 1 },
         { "High Tom",   47, { .tune = 172,  .material = 0,     .decay = 0.7f,  .tone = 0.4f,  .hardness = 0.52f, .position = 0.22f, .mass = 0.4f,  .bend = 3,    .wires = 0,     .level = 2.2f,     .pan = -0.2f,  .send = 1,    .react = 0.8f } },
         { "Metal",      48, { .tune = 233,  .material = 1,     .decay = 3.2f,  .tone = 0.78f, .hardness = 0.8f,  .position = 0.55f, .mass = 0.4f,  .bend = 0,    .wires = 0,     .level = 1.4f,  .pan = 0.3f,   .send = 1,    .react = 0.6f } },
         { "Crash",      49, { .tune = 52,   .material = 1,     .decay = 5,     .tone = 0.65f, .hardness = 0.9f,  .position = 0.85f, .mass = 0.5f,  .bend = 0,    .wires = 0,     .density = 1, .shimmer = 0.32f, .level = 0.8f,  .pan = -0.45f, .send = 0.7f, .react = 0.6f } },

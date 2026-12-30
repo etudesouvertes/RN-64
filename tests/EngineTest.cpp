@@ -14,7 +14,7 @@ struct Check { std::string name; std::function<bool (std::string&)> run; };
 struct Hit { double t; int pad; float vel; };
 
 template <typename... A>
-static std::string text (const char* f, A... a) { char s[240]; std::snprintf (s, sizeof s, f, a...); return s; }
+static std::string text (const char* f, A... a) { char s[400]; std::snprintf (s, sizeof s, f, a...); return s; }
 
 static void loadKit (Engine& e, int pads)
 {
@@ -33,7 +33,14 @@ static std::vector<float> play (Engine& e, const std::vector<Hit>& hits, double 
     size_t h = 0;
     for (int i = 0; i < n;)
     {
-        while (h < hits.size() && hits[h].t * fs <= i) { e.strike (hits[h].pad, hits[h].vel); ++h; }
+        while (h < hits.size() && hits[h].t * fs <= i) 
+        {
+            // 負の番号は、-1 = ペダルを vel まで動かす、-2 = Open Hat を止める
+            if (hits[h].pad == -1) e.setPedal (hits[h].vel);
+            else if (hits[h].pad == -2) e.choke (kit::OpenHat);
+            else e.strike (hits[h].pad, hits[h].vel);
+            ++h;
+        }
         int next = std::min (n, i + 256);
         if (h < hits.size()) next = std::min (next, std::max (i + 1, (int) std::ceil (hits[h].t * fs)));
         e.render (&L[(size_t) i], &R[(size_t) i], next - i);
@@ -123,6 +130,7 @@ int main (int argc, char** argv)
                         pp.bend = 24 * u (g); pp.wires = u (g); pp.send = u (g) < 0.2f ? 0.0f : u (g);
                         if (u (g) < 0.4f) { pp.density = u (g); pp.shimmer = u (g); }
                         if (u (g) < 0.4f) pp.tube = u (g);
+                        if (u (g) < 0.4f) pp.pedal = u (g);
                         return pp; };
                     for (int p = 0; p < n; ++p) e.setPad (p, rnd());
                     e.setCoupling (1);
@@ -135,6 +143,7 @@ int main (int argc, char** argv)
                     {
                         if (b % 8 == 0) e.strike ((int) (u (g) * (float) n), u (g));
                         if (b % 50 == 0) e.setReact (u (g));
+                        if (b % 30 == 0) e.setPedal (u (g));
                         if (b % 40 == 0) e.setPad ((int) (u (g) * (float) n), rnd());  // 鳴らしながら素材・音程・重さを動かす
                         e.render (L.data(), R.data(), 256);
                         // 重さをかけて、叩いた強さと比べられる量にする
@@ -441,6 +450,39 @@ int main (int argc, char** argv)
         return a == 0;
     } });
 
+    // ペダル: 踏むほど余韻が短くなり、鳴っている途中で踏んでも締まる。効かせていないパッドは変わらない
+    auto hatTail = [] (float from, float to, int pad, float rattle, std::string* d)
+    {
+        Engine e (kKitPads); loadKit (e, kKitPads); e.pedalRattle = rattle; e.setPedal (from); e.prepare (48000);
+        auto x = play (e, { { 0, pad, 0.8f } }, 0.1, 48000);
+        e.setPedal (to);
+        auto y = play (e, {}, 2.4, 48000);
+        x.insert (x.end(), y.begin(), y.end());
+        double total = 0, sum = 0;
+        for (float s : x) total += (double) s * s;
+        size_t at = 0;
+        while (at < x.size() && sum < 0.999 * total) { sum += (double) x[at] * x[at]; ++at; }  // エネルギーの 99.9 % が出終わるまで
+        if (d != nullptr)
+        {
+            auto bright = [&x] (size_t a, size_t b) { double p = 1e-20, q = 1e-20; for (size_t i = a + 1; i < b; ++i) { p += (double) x[i] * x[i]; q += (double) (x[i] - x[i - 1]) * (x[i] - x[i - 1]); } return std::sqrt (q / p) * 48000 / (2 * kPi) / 1000; };
+            *d += text ("%.0f>%.0f%%: %.2f s, peak %.1f, %.1f/%.1f kHz | ", from * 100, to * 100, (double) at / 48000, db (peak (x, 0, x.size())), bright (0, 1440), bright (2400, 7200));
+        }
+        return (double) at / 48000;
+    };
+    for (float rattle : { 0.0f, 1.0f })
+        checks.push_back ({ text ("pedal closes the hat (rattle %.1f)", rattle), [hatTail, rattle] (std::string& d)
+        {
+            bool ok = true; double last = 1e9;
+            for (float c : { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f }) { const double t = hatTail (c, c, kit::OpenHat, rattle, &d); ok = ok && t < last; last = t; }
+            d += " Closed Hat: "; hatTail (0, 0, kit::ClosedHat, rattle, &d);
+            return ok && last < 0.3;
+        } });
+    checks.push_back ({ "pedal while the hat rings", [hatTail] (std::string& d)
+    {
+        const double open = hatTail (0, 0, kit::OpenHat, 1, &d), shut = hatTail (0, 1, kit::OpenHat, 1, &d);
+        return shut < 0.35 && open > 2 * shut && hatTail (0, 0, kit::Crash, 1, nullptr) == hatTail (1, 1, kit::Crash, 1, nullptr);
+    } });
+
     std::vector<char> pass (checks.size());
     std::vector<std::string> det (checks.size());
     std::atomic<size_t> next { 0 };
@@ -468,6 +510,39 @@ int main (int argc, char** argv)
     {
         const std::string dir = argv[1];
         std::vector<std::thread> jobs;  // 1 曲ずつ別のスレッドで書き出す
+        // ハイハットのペダル: 開→閉の 5 段、半開きを混ぜた 8 ビート、鳴らしながら踏む
+        std::vector<Hit> hat;
+        for (int s = 0; s < 5; ++s)
+        {
+            hat.push_back ({ s * 1.5, -1, 0.25f * (float) s });
+            for (int i = 0; i < 4; ++i) hat.push_back ({ s * 1.5 + 0.02 + i * 0.32, kit::OpenHat, i % 2 ? 0.55f : 0.85f });
+        }
+        for (int i = 0; i < 32; ++i)
+        {
+            const double at = 8.2 + i * 0.27; const int k = i % 8;
+            const float closed = i < 8 ? 1.0f : i < 16 ? 0.75f : i < 24 ? 0.5f : 0.3f;
+            hat.push_back ({ at - 0.02, -1, closed });
+            if (k == 0 || k == 5) hat.push_back ({ at, kit::Kick, 0.9f });
+            if (k == 2 || k == 6) hat.push_back ({ at, kit::Snare, 0.85f });
+            hat.push_back ({ at, kit::OpenHat, k % 2 ? 0.5f : 0.8f });
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            const double at = 17.4 + i * 1.1;
+            hat.push_back ({ at - 0.05, -1, 0 });
+            hat.push_back ({ at, kit::OpenHat, 0.85f });
+            for (int k = 1; k <= 10; ++k) hat.push_back ({ at + 0.15 + k * 0.01 * (1 + 2 * i), -1, 0.1f * (float) k });  // 速く踏む〜ゆっくり踏む
+        }
+        for (auto [name, rattle] : { std::pair { "hat_1_no_rattle", 0.0f }, { "hat_2_light_rattle", 1.0f }, { "hat_3_strong_rattle", 2.4f } })
+            jobs.emplace_back ([dir, hat, name, rattle]
+            {
+                Engine e (kKitPads); loadKit (e, kKitPads); e.pedalRattle = rattle;
+                e.setCoupling (0.5f); e.setReact (0.5f); e.setLink (0.3f); e.setRoom (0, 0.5f); e.prepare (48000);
+                std::vector<float> R;
+                auto L = play (e, hat, 22.5, 48000, &R);
+                std::printf ("%-28s peak %.1f dB\n", name, db (std::max (peak (L, 0, L.size()), peak (R, 0, R.size()))));
+                writeWav (dir + "/" + name + ".wav", L, R, 48000);
+            });
         auto write = [&] (const std::string& name, int resonance, int react, const std::vector<Hit>& h, double secs, int link = 0)
         {
             jobs.emplace_back ([dir, name, resonance, react, h, secs, link]

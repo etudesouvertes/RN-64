@@ -54,6 +54,8 @@ inline juce::String pad (const juce::String& id)
                   "Gate Send\nHow much of this pad goes to the gated reverb. At 0 % there is none. Choose its type and length on the right" },
         { "cut", "Gate Cut\nGate Time が過ぎたとき、このパッド自身の余韻も一緒に切る度合い。Gate Send が 0 % でも効く",
                  "Gate Cut\nHow much of this pad's own ring is cut off when Gate Time is up. Works even with Gate Send at 0 %" },
+        { "pedal", "Pedal\n右下の Hat Pedal（MIDI の CC4）が、このパッドに効く度合い。踏むほど余韻が縮み、半開きではシンバルどうしがぶつかって鳴る。0 % なら効かない",
+                   "Pedal\nHow much Hat Pedal at the bottom right (MIDI CC4) acts on this pad. Pressing it shortens the ring, and half-open the cymbals rattle together. At 0 % it does nothing" },
     };
     return find (entries, id);
 }

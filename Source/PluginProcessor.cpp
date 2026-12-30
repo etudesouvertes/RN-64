@@ -26,6 +26,7 @@ const std::array<PadParamDef, kPadKnobs>& padParamDefs()
         { "room",     "Room Send", &PadParams::room,    0.0f,  1.0f,    0.5f,   "%" },
         { "gate",     "Gate Send", &PadParams::gate,    0.0f,  1.0f,    0.5f,   "%" },
         { "cut",      "Gate Cut", &PadParams::cut,      0.0f,  1.0f,    0.5f,   "%" },
+        { "pedal",    "Pedal",    &PadParams::pedal,    0.0f,  1.0f,    0.5f,   "%" },
     } };
     return defs;
 }
@@ -142,6 +143,7 @@ void RN64Processor::pushParams()
     engine.setLink (rawLink->load());
     engine.setRoom (juce::roundToInt (rawRoomType->load()), rawRoomAmount->load());
     engine.setGate (juce::roundToInt (rawGateType->load()), rawGateTime->load());
+    engine.setPedal (hatPedal.load());
     outGain.setTargetValue (rawOutput->load());
     for (int p = 0; p < kPads; ++p)
     {
@@ -220,6 +222,8 @@ void RN64Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
             for (int p = 0; p < kPads; ++p)
                 if (padNote (p) == m.getNoteNumber()) strike (p, m.getFloatVelocity());
         }
+        else if (m.isController() && m.getControllerNumber() == 4) { hatPedal = (float) m.getControllerValue() / 127; engine.setPedal (hatPedal.load()); }
+        else if (m.isResetAllControllers()) { hatPedal = 0.0f; engine.setPedal (0); }
         else if (m.isAllSoundOff()) engine.reset();
     }
     repeatUntil (n);

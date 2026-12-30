@@ -344,6 +344,31 @@ int main (int argc, char** argv)
         ok &= report ("repeat: stops with the window", ! p.repeatOn.load());
     }
 
+    // ハイハットのペダル: CC4 で閉じると余韻が縮む。演奏の操作なので、保存しない
+    {
+        auto tail = [&] (int cc, int pad)
+        {
+            RN64Processor p;
+            for (auto* id : { "coupling", "roomamount" }) p.apvts.getParameter (id)->setValueNotifyingHost (0);  // ペダルの効きだけを見る
+            p.prepareToPlay (48000, 512);
+            juce::AudioBuffer<float> b (2, 512);
+            juce::MidiBuffer m;
+            m.addEvent (juce::MidiMessage::controllerEvent (10, 4, cc), 0);
+            m.addEvent (juce::MidiMessage::noteOn (10, p.padNote (pad), 0.9f), 0);
+            double late = 0;
+            for (int k = 0; k < 40; ++k) { p.processBlock (b, m); m.clear(); if (k > 15) late += b.getRMSLevel (0, 0, 512); }
+            return late;
+        };
+        for (int pad : { (int) kit::OpenHat, (int) kit::Ride }) std::printf ("  late level at CC4 0/64/127: %.4f %.4f %.4f\n", tail (0, pad), tail (64, pad), tail (127, pad));
+        ok &= report ("CC4 closes the hat, and only the hat", tail (127, kit::OpenHat) < 0.3 * tail (64, kit::OpenHat) && tail (64, kit::OpenHat) < 0.8 * tail (0, kit::OpenHat) && tail (127, kit::Ride) == tail (0, kit::Ride));
+        RN64Processor p;
+        juce::MemoryBlock before, after;
+        p.getStateInformation (before);
+        p.hatPedal = 0.7f;
+        p.getStateInformation (after);
+        ok &= report ("the pedal position is not saved", before == after);
+    }
+
     // 言語の設定は、試験用のファイルに書いて読み戻す (使っている人の設定には触らない)
     const auto settings = juce::File::createTempFile (".json");
     AppSettings::fileOverride() = settings;
@@ -414,7 +439,7 @@ int main (int argc, char** argv)
             int n = 0;
             for (auto& [c, tip] : tips())
             {
-                if (! c->isVisible() || ! (tip.startsWith ("Material") || tip.startsWith ("React") || tip.startsWith ("D06") || tip.startsWith ("Choke") || tip.startsWith ("Gate Type") || tip.startsWith ("Repeat\n")) || dynamic_cast<juce::Label*> (c) != nullptr) continue;
+                if (! c->isVisible() || ! (tip.startsWith ("Material") || tip.startsWith ("React") || tip.startsWith ("D06") || tip.startsWith ("Choke") || tip.startsWith ("Gate Type") || tip.startsWith ("Repeat\n") || tip.startsWith ("Hat Pedal")) || dynamic_cast<juce::Label*> (c) != nullptr) continue;
                 window->displayTip (ed->localPointToGlobal (ed->getLocalArea (c, c->getLocalBounds()).getCentre()), tip);
                 snap (file.getSiblingFile (juce::String ("tip_") + (id == Lang::Id::ja ? "ja" : "en") + juce::String (++n) + ".png"));
             }

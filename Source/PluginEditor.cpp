@@ -82,8 +82,21 @@ void RN64Editor::Look::drawRotarySlider (juce::Graphics& g, int x, int y, int w,
 }
 
 // MIDI ノートと止め合いの欄
-void RN64Editor::Look::drawLinearSlider (juce::Graphics& g, int, int, int, int, float, float, float, juce::Slider::SliderStyle, juce::Slider& s)
+void RN64Editor::Look::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float, juce::Slider::SliderStyle style, juce::Slider& s)
 {
+    if (style == juce::Slider::LinearVertical)  // ハイハットのペダル: 踏んだ分だけ、上から色が付く
+    {
+        const auto t = juce::Rectangle<int> (x, y, w, h).toFloat().withSizeKeepingCentre (26, (float) h + 8);
+        const float at = juce::jlimit (t.getY() + 4, t.getBottom() - 4, pos);
+        g.setColour (kPaper);
+        g.fillRect (t);
+        g.setColour (kYellow);
+        g.fillRect (t.withBottom (at));
+        g.setColour (kInk);
+        g.drawRect (t, 2.4f);
+        g.fillRect (t.withSizeKeepingCentre (40, 7).withY (at - 3.5f));
+        return;
+    }
     const auto r = s.getLocalBounds().toFloat();
     g.setColour (kPaper);
     g.fillRect (r);
@@ -289,6 +302,9 @@ void RN64Editor::applyLanguage()
                          "Repeat Rate\nTime between hits (T = triplet), locked to the beat while the DAW plays"));
     set (tempo, tr ("Tempo\nRepeat のテンポ。DAW の中では DAW のテンポに合わせる。分からないとき（スタンドアロンなど）は、横にドラッグするか、ダブルクリックで数を入れる",
                     "Tempo\nTempo for Repeat. Follows the DAW when there is one; otherwise (as in the standalone app) drag sideways, or double-click to type a number"));
+    for (auto* c : std::initializer_list<juce::SettableTooltipClient*> { &hat, &hatLabel })
+        set (*c, tr ("Hat Pedal\nハイハットのペダル。上が開いた音、下が閉じた音。鳴っている途中でも効く。MIDI では CC4（0 = 開く、127 = 閉じる）で動く。効くのは、Pedal を上げたパッド（最初は Open Hat だけ）。保存はしない",
+                     "Hat Pedal\nHi-hat pedal: up is open, down is closed. Works while the hat is ringing. MIDI CC4 moves it (0 = open, 127 = closed). It acts on pads with Pedal turned up (only Open Hat at first). Not saved"));
     set (kitButton, tr ("Kit\nキット（64 パッドと全体のつまみ）の保存と読み込み。読み込みは 1 回分だけ元に戻せる",
                         "Kit\nSave or open a kit (all 64 pads and the global knobs). The last load can be undone"));
     set (padButton, tr ("Pad\n選んでいるパッドの音の保存と読み込み。最初から入っている 64 の音も選べる",
@@ -364,6 +380,20 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
     tempo.setDoubleClickReturnValue (false, 0);
     tempo.onValueChange = [this] { proc.repeatBpm = (float) tempo.getValue(); };
     showTempo();
+    hat.setRange (0, 1);  // 値は開き具合 (上が 1)
+    hat.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 56, 17);
+    hat.setWantsKeyboardFocus (false);
+    hat.textFromValueFunction = [] (double v) { const int c = juce::roundToInt (100 * (1 - v)); return c == 0 ? juce::String ("Open") : c == 100 ? juce::String ("Closed") : juce::String (c) + " %"; };
+    hat.valueFromTextFunction = [] (const juce::String& t) { return t.startsWithIgnoreCase ("o") ? 1.0 : t.startsWithIgnoreCase ("c") ? 0.0 : 1 - t.getDoubleValue() / 100; };
+    hat.setValue (1 - proc.hatPedal.load(), juce::dontSendNotification);
+    hat.setDoubleClickReturnValue (true, 1);
+    hat.onValueChange = [this] { proc.hatPedal = (float) (1 - hat.getValue()); };
+    hatLabel.setText ("Hat Pedal", juce::dontSendNotification);
+    hatLabel.setJustificationType (juce::Justification::centred);
+    hatLabel.setFont (textFont (13.0f, false));
+    hatLabel.setBorderSize ({ 0, 0, 0, 0 });
+    addAndMakeVisible (hat);
+    addAndMakeVisible (hatLabel);
     mapLabel.setText ("MIDI", juce::dontSendNotification);
     mapLabel.setJustificationType (juce::Justification::centred);
     mapLabel.setFont (textFont (14.0f, false));
@@ -540,6 +570,7 @@ void RN64Editor::timerCallback()
     refreshNames();
     if (Lang::version() != shownLanguage) applyLanguage();  // ほかの RN-64 で切り替えたときも
     if (proc.hostBpm.load() != shownHostBpm) showTempo();
+    if (const double open = 1 - proc.hatPedal.load(); ! hat.isMouseButtonDown() && std::abs (open - hat.getValue()) > 1e-4) hat.setValue (open, juce::dontSendNotification);  // CC4 で動いた分
     std::array<float, rn64::kBanks> most {};
     for (auto& v : pads)
     {
@@ -606,7 +637,7 @@ void RN64Editor::resized()
     const int rowH = (getHeight() - kMargin - kHead + kGap) / 4;
     for (int p = 0; p < (int) pads.size(); ++p)
         pads[(size_t) p]->setBounds (kMargin + (p % 4) * (kPadW + kGap), kHead + (3 - (p % rn64::kBank) / 4) * rowH, kPadW, rowH - kGap);
-    // 4 列に 16 個。5 列目は、鳴ったあとの音の行き先 (Room Send・Gate Send・Gate Cut)
+    // 4 列に 16 個。5 列目は、鳴ったあとの音の行き先 (Room Send・Gate Send・Gate Cut) と、ハイハットのペダルの効き
     for (int i = 0; i < 16; ++i)
         place (padKnobs[(size_t) i], { kPanelX + 8 + (i % 4) * kKnobW, kHead + 6 + (i / 4) * 98, kKnobW, kKnobH });
     for (int i = 16; i < (int) kPadKnobs; ++i) place (padKnobs[(size_t) i], { kPanelX + 8 + 4 * kKnobW, kHead + 6 + (i - 16) * 98, kKnobW, kKnobH });
@@ -624,5 +655,7 @@ void RN64Editor::resized()
     gateType.setBounds (kSideX + half + 2, kHead + 224, half - 4, 25);
     place (global[3], { kSideX, kHead + 253, half, 88 });
     place (global[4], { kSideX + half, kHead + 253, half, 88 });
+    hatLabel.setBounds (kSideX, kHead + 345, 60, 18);
+    hat.setBounds (kSideX + 2, kHead + 363, 56, 66);
     place (global[5], { kSideX + half / 2, kHead + 345, half, 84 });
 }

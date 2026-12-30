@@ -12,7 +12,7 @@ struct PadParamDef
     float lo, hi, centre;  // centre: つまみの真ん中の値
     const char* unit;
 };
-constexpr size_t kPadKnobs = 19;
+constexpr size_t kPadKnobs = 20;
 const std::array<PadParamDef, kPadKnobs>& padParamDefs();  // 画面に並べる順
 juce::String padParamId (int pad, const char* id);
 juce::String padLabel (int pad);  // 「A01」の形。面とその中の番号
@@ -48,6 +48,9 @@ public:
 
     // 画面から叩く (どのスレッドからでもよい)
     void strikeFromUI (int pad, float velocity) { uiStrike[(size_t) pad].store (velocity); }
+
+    // ハイハットのペダル (0 = 開く、1 = 閉じる)。MIDI の CC4 か画面で動かす演奏の操作で、保存しない
+    std::atomic<float> hatPedal { 0.0f };
 
     // 音作りの補助: 選んでいるパッドを、テンポに合わせて繰り返し叩く。キットにも DAW の状態にも保存しない
     static constexpr float kRepeatVelocity = 108 / 127.0f;

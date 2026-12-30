@@ -24,6 +24,7 @@ private:
         void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
         juce::Font getComboBoxFont (juce::ComboBox&) override;
         juce::Font getPopupMenuFont() override;
+        int getSliderThumbRadius (juce::Slider& s) override { return s.getSliderStyle() == juce::Slider::LinearVertical ? 4 : LookAndFeel_V4::getSliderThumbRadius (s); }
         juce::Label* createSliderTextBox (juce::Slider&) override;
         juce::Rectangle<int> getTooltipBounds (const juce::String&, juce::Point<int>, juce::Rectangle<int>) override;
         void drawTooltip (juce::Graphics&, const juce::String&, int, int) override;
@@ -87,6 +88,8 @@ private:
     juce::ComboBox repeatRate;
     juce::Slider tempo { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
     void showTempo();
+    juce::Slider hat { juce::Slider::LinearVertical, juce::Slider::TextBoxBelow };  // ハイハットのペダル。上が開く、下が閉じる
+    juce::Label hatLabel;
     juce::Label mapLabel;
     std::array<Knob, kPadKnobs> padKnobs;     // 選んでいるパッドのつまみ。選び直すと、つなぎ先のパラメーターを替える
     int selected = -1;
