@@ -16,6 +16,14 @@ private:
     {
         Look();
         void drawRotarySlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
+        void drawLinearSlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider::SliderStyle, juce::Slider&) override;
+        void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool, bool) override;
+        void drawButtonText (juce::Graphics&, juce::TextButton&, bool, bool) override;
+        void drawComboBox (juce::Graphics&, int, int, bool, int, int, int, int, juce::ComboBox&) override;
+        void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
+        juce::Font getComboBoxFont (juce::ComboBox&) override;
+        juce::Font getPopupMenuFont() override;
+        juce::Label* createSliderTextBox (juce::Slider&) override;
     };
     struct PadView : juce::Component
     {
@@ -26,7 +34,8 @@ private:
         RN64Editor& editor;
         RN64Processor& proc;
         int index;
-        float glow = 0;
+        float glow = 0, phase = 0;  // 揺れの大きさ (0〜1) と、線の進み具合
+        juce::Colour colour;
         juce::TextButton mute { "M" };
         juce::AudioProcessorValueTreeState::ButtonAttachment muteAttachment;
     };
@@ -41,6 +50,7 @@ private:
     void selectPad (int);
     void showBank (int);
     void refreshMapping();
+    void tintKnobs();
     void timerCallback() override;
 
     // キットとパッドのメニュー

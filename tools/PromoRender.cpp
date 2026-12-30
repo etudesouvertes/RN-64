@@ -439,7 +439,7 @@ int frames (Script& s, const juce::File& dir, int from, int to, int step)
             // 見出しの行 (名前のある所) は切り取り、パッドとつまみだけを写す。幅 : 高さ = 16 : 9
             const float e = ease (x), w = 784, h = w * 9 / 16, left = knobs ? 1228 - w : all ? (1228 - w - 4) * e + 4 * (1 - e) : 4, top = 41;
             juce::Image img (juce::Image::RGB, W, H, true, juce::SoftwareImageType());
-            { juce::Graphics g (img); g.fillAll (kBack); g.addTransform (juce::AffineTransform::translation (-left, -top).scaled (W / w)); ed->paintEntireComponent (g, true); }
+            { juce::Graphics g (img); g.fillAll (kSky); g.addTransform (juce::AffineTransform::translation (-left, -top).scaled (W / w)); ed->paintEntireComponent (g, true); }
             juce::Image::BitmapData d (img, juce::Image::BitmapData::readOnly);
             for (int y = 0; y < H; ++y) { auto* q = d.getLinePointer (y); for (int i = 0; i < W; ++i) for (int c = 0; c < 3; ++c) out[(size_t) (y * W + i) * 3 + (size_t) c] = (unsigned char) ((float) q[i * d.pixelStride + c] * dim); }
         }

@@ -3,44 +3,146 @@
 
 namespace
 {
-const juce::Colour kBack (0xff17191c), kPanel (0xff202327), kLine (0xff363b41), kInk (0xffe6e8ea), kDim (0xff9aa3ab), kGlow (0xffff9f45);
+const juce::Colour kSky (0xffaedcff), kPaper (0xffffffff), kInk (0xff15120f);
+const juce::Colour kRed (0xffff4b38), kYellow (0xffffc800), kViolet (0xffa98bff), kPink (0xffff8fc4);
+constexpr float kStill = 0.05f;  // これより小さな揺れでは、パッドの線を動かさない
 constexpr int kPadW = 116, kPadH = 92, kKnobW = 88, kKnobH = 92, kSideW = 236, kHead = 44, kGap = 8, kMargin = 12;
 constexpr int kPanelX = kMargin + 4 * (kPadW + kGap) + 8, kPanelW = 5 * kKnobW + 16, kSideX = kPanelX + kPanelW + 8;
 constexpr const char* kKeys = "ZXCVASDFQWER1234";  // パッドの番号の順 (左下から)
 }
 
+// Windows に入っている書体を使う。ない環境では既定の書体になる
+static juce::Font textFont (float h, bool bold = true) { return juce::Font (juce::FontOptions ("Bahnschrift", h, bold ? juce::Font::bold : juce::Font::plain)); }
+static juce::Font titleFont (float h) { return juce::Font (juce::FontOptions ("Arial Black", h, juce::Font::plain)).withHorizontalScale (1.12f); }
+
+// 黒い影の付いた、太い枠の四角
+static void drawBox (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill, float line, float shadow = 0)
+{
+    if (shadow > 0)
+    {
+        r = r.withTrimmedRight (shadow).withTrimmedBottom (shadow);
+        g.setColour (kInk);
+        g.fillRect (r.translated (shadow, shadow));
+    }
+    g.setColour (fill);
+    g.fillRect (r);
+    g.setColour (kInk);
+    g.drawRect (r, line);
+}
+
 RN64Editor::Look::Look()
 {
     setColour (juce::Slider::textBoxTextColourId, kInk);
-    setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-    setColour (juce::Label::textColourId, kDim);
-    setColour (juce::TextButton::buttonColourId, kBack);
-    setColour (juce::TextButton::buttonOnColourId, kGlow);
-    setColour (juce::TextButton::textColourOffId, kDim);
-    setColour (juce::TextButton::textColourOnId, kBack);
-    setColour (juce::ComboBox::outlineColourId, kLine);
-    setColour (juce::ComboBox::backgroundColourId, kBack);
+    setColour (juce::Slider::textBoxBackgroundColourId, kPaper);
+    setColour (juce::Slider::textBoxOutlineColourId, kInk);
+    setColour (juce::Slider::rotarySliderFillColourId, kRed);
+    setColour (juce::Label::textColourId, kInk);
+    setColour (juce::Label::textWhenEditingColourId, kInk);
+    setColour (juce::Label::outlineWhenEditingColourId, kInk);
+    setColour (juce::TextEditor::textColourId, kInk);
+    setColour (juce::TextEditor::backgroundColourId, kPaper);
+    setColour (juce::TextEditor::highlightColourId, kYellow);
+    setColour (juce::TextEditor::highlightedTextColourId, kInk);
+    setColour (juce::TextEditor::focusedOutlineColourId, kInk);
+    setColour (juce::CaretComponent::caretColourId, kInk);
+    setColour (juce::TextButton::buttonColourId, kPaper);
+    setColour (juce::TextButton::buttonOnColourId, kInk);
+    setColour (juce::TextButton::textColourOffId, kInk);
+    setColour (juce::TextButton::textColourOnId, kYellow);
     setColour (juce::ComboBox::textColourId, kInk);
-    setColour (juce::ComboBox::arrowColourId, kDim);
+    setColour (juce::PopupMenu::backgroundColourId, kPaper);
+    setColour (juce::PopupMenu::textColourId, kInk);
+    setColour (juce::PopupMenu::headerTextColourId, kInk);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, kYellow);
+    setColour (juce::PopupMenu::highlightedTextColourId, kInk);
 }
 
+// つまみは、値の分だけ色が付く円
 void RN64Editor::Look::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float a0, float a1, juce::Slider& s)
 {
-    auto r = juce::Rectangle<int> (x, y, w, h).toFloat().reduced (4);
-    const float d = juce::jmin (r.getWidth(), r.getHeight());
-    r = r.withSizeKeepingCentre (d, d);
-    const auto c = r.getCentre();
-    const float rad = d * 0.5f - 2, a = a0 + pos * (a1 - a0);
-    juce::Path track, value;
-    track.addCentredArc (c.x, c.y, rad, rad, 0, a0, a1, true);
-    g.setColour (kLine);
-    g.strokePath (track, juce::PathStrokeType (3));
+    const auto area = juce::Rectangle<int> (x, y, w, h).toFloat();
+    const auto c = area.getCentre();
+    const float rad = juce::jmin (area.getWidth(), area.getHeight()) * 0.5f - 5, a = a0 + pos * (a1 - a0);
+    const auto circle = juce::Rectangle<float> (2 * rad, 2 * rad).withCentre (c);
+    g.setColour (kPaper);
+    g.fillEllipse (circle);
     const float from = s.getMinimum() < 0 ? 0.5f * (a0 + a1) : a0;
-    value.addCentredArc (c.x, c.y, rad, rad, 0, juce::jmin (from, a), juce::jmax (from, a), true);
-    g.setColour (kGlow);
-    g.strokePath (value, juce::PathStrokeType (3));
+    if (std::abs (a - from) > 0.01f)
+    {
+        juce::Path value;
+        value.addPieSegment (circle, juce::jmin (from, a), juce::jmax (from, a), 0);
+        g.setColour (s.findColour (juce::Slider::rotarySliderFillColourId));
+        g.fillPath (value);
+    }
     g.setColour (kInk);
-    g.drawLine ({ c.getPointOnCircumference (rad * 0.35f, a), c.getPointOnCircumference (rad * 0.8f, a) }, 2.0f);
+    g.drawEllipse (circle, 3.0f);
+    g.drawLine ({ c, c.getPointOnCircumference (rad - 1, a) }, 3.8f);
+}
+
+// MIDI ノートと止め合いの欄
+void RN64Editor::Look::drawLinearSlider (juce::Graphics& g, int, int, int, int, float, float, float, juce::Slider::SliderStyle, juce::Slider& s)
+{
+    const auto r = s.getLocalBounds().toFloat();
+    g.setColour (kPaper);
+    g.fillRect (r);
+    g.setColour (kSky);
+    g.fillRect (r.withWidth (r.getWidth() * (float) s.valueToProportionOfLength (s.getValue())));
+    g.setColour (kInk);
+    g.drawRect (r, 2.0f);
+}
+
+void RN64Editor::Look::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& c, bool over, bool down)
+{
+    auto r = b.getLocalBounds().toFloat();
+    if (b.getHeight() < 24) { drawBox (g, r, b.getToggleState() ? kInk : over ? kYellow : kPaper, 1.8f); return; }  // ミュート
+    const float push = down ? 2.0f : 0.0f;  // 押すと影に近づく
+    drawBox (g, r.withTrimmedLeft (push).withTrimmedTop (push), over && ! b.getToggleState() ? c.interpolatedWith (kYellow, 0.5f) : c, 2.2f, 3 - push);
+}
+
+void RN64Editor::Look::drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox&)
+{
+    drawBox (g, juce::Rectangle<int> (w, h).toFloat(), kPaper, 2.2f, 3);
+    juce::Path p;
+    const float x = (float) w - 16, y = (float) h * 0.5f - 1;
+    p.addTriangle (x - 4.5f, y - 2.5f, x + 4.5f, y - 2.5f, x, y + 3.5f);
+    g.setColour (kInk);
+    g.fillPath (p);
+}
+
+void RN64Editor::Look::positionComboBoxText (juce::ComboBox& c, juce::Label& l)
+{
+    l.setBounds (4, 0, c.getWidth() - 26, c.getHeight() - 3);
+    l.setFont (getComboBoxFont (c));
+    l.setJustificationType (juce::Justification::centred);
+}
+
+void RN64Editor::Look::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool down)
+{
+    const bool small = b.getHeight() < 24;
+    g.setFont (textFont (small ? 12.0f : 15.0f));
+    g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId));
+    auto r = b.getLocalBounds();
+    if (! small) r = r.withTrimmedRight (3).withTrimmedBottom (3).translated (down ? 2 : 0, down ? 2 : 0);
+    g.drawFittedText (b.getButtonText(), r.reduced (small ? 0 : 5, 0), juce::Justification::centred, 1, 0.8f);
+}
+
+juce::Font RN64Editor::Look::getComboBoxFont (juce::ComboBox&) { return textFont (14.5f); }
+juce::Font RN64Editor::Look::getPopupMenuFont() { return textFont (16.0f, false); }
+
+juce::Label* RN64Editor::Look::createSliderTextBox (juce::Slider& s)
+{
+    auto* l = juce::LookAndFeel_V4::createSliderTextBox (s);
+    l->setFont (textFont (14.0f));
+    return l;
+}
+
+// 音の種類ごとの色。名前ではなく、つまみの値から決める (音を作り替えると、色も変わる)
+static juce::Colour soundColour (RN64Processor& p, int pad)
+{
+    auto v = [&] (const char* id) { return p.apvts.getRawParameterValue (padParamId (pad, id))->load(); };
+    if (v ("material") > 0.9f) return v ("density") > 0.5f ? kYellow : kViolet;  // シンバル、ベルや板
+    if (v ("material") > 0.2f) return kPink;                                     // 木
+    return v ("wires") > 0.25f ? kPaper : kRed;                                  // 響き線のある太鼓、ない太鼓
 }
 
 static juce::TextButton& prepareMute (juce::TextButton& b)
@@ -57,23 +159,31 @@ RN64Editor::PadView::PadView (RN64Editor& e, int i)
     addAndMakeVisible (mute);
 }
 
-void RN64Editor::PadView::resized() { mute.setBounds (getWidth() - 34, 6, 28, 20); }
+void RN64Editor::PadView::resized() { mute.setBounds (getWidth() - 37, 7, 26, 18); }
 
 void RN64Editor::PadView::paint (juce::Graphics& g)
 {
-    auto r = getLocalBounds().toFloat().reduced (1.5f);
-    g.setColour (kPanel.interpolatedWith (kGlow, glow * 0.85f));
-    g.fillRoundedRectangle (r, 7);
     const bool chosen = editor.selected == index;
-    g.setColour (chosen ? kInk : kLine.interpolatedWith (kGlow, glow));
-    g.drawRoundedRectangle (r, 7, chosen ? 2.5f : 1.2f);
+    const float e = std::pow (glow, 1.5f), push = 3 * juce::jmin (1.0f, e * 1.5f);  // 鳴っている間は、影の方へ沈む
+    auto r = getLocalBounds().toFloat().withTrimmedRight (6).withTrimmedBottom (6);
     g.setColour (kInk);
-    g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-    g.drawFittedText (proc.padName (index), getLocalBounds().withTrimmedTop (6).reduced (8, 28), juce::Justification::centred, 2, 0.8f);
-    g.setColour (kInk.withAlpha (0.65f));
-    g.setFont (juce::FontOptions (12.0f));
+    g.fillRect (r.translated (6, 6));
+    r = r.translated (push, push);
+    g.setColour (colour);
+    g.fillRect (r);
+    if (glow > kStill)  // 縁を内側へ進む線。大きく揺れているほど太い
+    {
+        g.setColour (colour == kPaper ? kYellow : kPaper);
+        for (int i = 0; i < 4; ++i) g.drawRect (r.reduced (1 + 10 * std::fmod ((float) i / 4 + phase, 1.0f)), 0.8f + 2.4f * e);
+    }
+    g.setColour (kInk);
+    g.drawRect (r, chosen ? 6.0f : 3.0f);
+    if (chosen) { g.setColour (kPaper); g.drawRect (r.reduced (5), 2.0f); g.setColour (kInk); }
+    g.setFont (textFont (18.0f));
+    g.drawFittedText (proc.padName (index), juce::Rectangle<int> (10, 32, getWidth() - 26, 36), juce::Justification::centred, 2, 0.8f);
+    g.setFont (textFont (13.0f, false));
     g.drawText (juce::String::charToString ((juce::juce_wchar) kKeys[index % rn64::kBank]) + "  /  " + juce::String (proc.padNote (index)),
-                getLocalBounds().removeFromBottom (24), juce::Justification::centredTop);
+                juce::Rectangle<int> (0, 68, getWidth() - 6, 16), juce::Justification::centred);
 }
 
 // 下の方を押すほど強い。右クリックは、叩かずに選ぶだけ
@@ -118,8 +228,8 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
     // 選んでいるパッドの MIDI ノートと、止め合いの番号。横にドラッグするか、ダブルクリックで数を打つ
     for (auto* sl : { &note, &choke })
     {
-        sl->setColour (juce::Slider::trackColourId, kLine);
-        sl->setColour (juce::Slider::textBoxOutlineColourId, kLine);
+        sl->setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+        sl->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         sl->setWantsKeyboardFocus (false);
         addAndMakeVisible (*sl);
     }
@@ -134,15 +244,17 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
     choke.onValueChange = [this] { proc.setPadChoke (selected, (int) choke.getValue()); };
     mapLabel.setText ("MIDI", juce::dontSendNotification);
     mapLabel.setJustificationType (juce::Justification::centred);
-    mapLabel.setFont (juce::FontOptions (13.0f));
+    mapLabel.setFont (textFont (14.0f, false));
     addAndMakeVisible (mapLabel);
     kitButton.onClick = [this] { showKitMenu(); };
     padButton.onClick = [this] { showPadMenu(); };
+    for (auto& v : pads) v->colour = soundColour (proc, v->index);
     showBank (0);
     selectPad (0);
     refreshNames();
     setWantsKeyboardFocus (true);
     setSize (kSideX + kSideW + kMargin, kHead + 4 * (kPadH + kGap) + kMargin - kGap + 36);
+    sendLookAndFeelChange();  // 数値の欄は、親が決まる前に作られるので、色と書体をここで入れ直す
     startTimerHz (40);
 }
 
@@ -154,7 +266,7 @@ void RN64Editor::setUpKnob (Knob& k, const juce::String& name)
     k.slider.setWantsKeyboardFocus (false);
     k.label.setText (name, juce::dontSendNotification);
     k.label.setJustificationType (juce::Justification::centred);
-    k.label.setFont (juce::FontOptions (13.0f));
+    k.label.setFont (textFont (14.0f, false));
     addAndMakeVisible (k.slider);
     addAndMakeVisible (k.label);
 }
@@ -172,7 +284,15 @@ void RN64Editor::selectPad (int pad)
     selected = pad;
     for (size_t i = 0; i < kPadKnobs; ++i) attach (padKnobs[i], padParamId (pad, padParamDefs()[i].id));
     refreshMapping();
+    tintKnobs();
     repaint();
+}
+
+// つまみの色を、選んでいるパッドの色に合わせる (白いパッドは黄色で)
+void RN64Editor::tintKnobs()
+{
+    const auto c = pads[(size_t) selected]->colour;
+    for (auto& k : padKnobs) k.slider.setColour (juce::Slider::rotarySliderFillColourId, c == kPaper ? kYellow : c);
 }
 
 void RN64Editor::refreshMapping()
@@ -286,7 +406,14 @@ void RN64Editor::timerCallback()
         // 小さな共鳴も見えるように、対数の目盛りで光らせる (-60 dB〜0 dB)
         const float db = juce::Decibels::gainToDecibels (proc.motion[(size_t) v->index].load() / 6.0f, -60.0f);
         const float g = juce::jlimit (0.0f, 1.0f, 1.0f + db / 60.0f);
-        if (std::abs (g - v->glow) > 0.004f) { v->glow = g; v->repaint(); }
+        const auto colour = soundColour (proc, v->index);
+        const bool changed = colour != v->colour;
+        v->colour = colour;
+        if (changed && v->index == selected) tintKnobs();
+        v->phase = std::fmod (v->phase + 1.4f / 40, 1.0f);
+        const bool moved = std::abs (g - v->glow) > 0.004f;
+        if (moved) v->glow = g;
+        if (moved || changed || v->glow > kStill) v->repaint();
         most[(size_t) (v->index / rn64::kBank)] = juce::jmax (most[(size_t) (v->index / rn64::kBank)], g);
     }
     // 出ていない面の揺れは、面のボタンの色で見せる
@@ -294,7 +421,7 @@ void RN64Editor::timerCallback()
         if (std::abs (most[i] - bankGlow[i]) > 0.01f)
         {
             bankGlow[i] = most[i];
-            bankButtons[i].setColour (juce::TextButton::buttonColourId, kBack.interpolatedWith (kGlow, most[i] * 0.6f));
+            bankButtons[i].setColour (juce::TextButton::buttonColourId, kPaper.interpolatedWith (kRed, most[i] * 0.8f));
         }
 }
 
@@ -310,16 +437,15 @@ bool RN64Editor::keyPressed (const juce::KeyPress& key)
 
 void RN64Editor::paint (juce::Graphics& g)
 {
-    g.fillAll (kBack);
+    g.fillAll (kSky);
     g.setColour (kInk);
-    g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-    g.drawText ("RN-64", kMargin, 0, 100, kHead, juce::Justification::centredLeft);
-    g.drawText (padLabel (selected) + "  " + proc.padName (selected), kPanelX + 12, 0, kPanelW - 110, kHead, juce::Justification::centredLeft);
-    g.setColour (kDim);
-    g.setFont (juce::FontOptions (13.0f));
-    g.drawText ("Etudes ouvertes", kMargin + 88, 2, 110, kHead, juce::Justification::centredLeft);
-    g.setColour (kPanel);
-    g.fillRoundedRectangle (juce::Rectangle<int> (kPanelX, kHead, kPanelW, getHeight() - kHead - kMargin).toFloat(), 7);
+    g.setFont (titleFont (24.0f));
+    g.drawText ("RN-64", kMargin, 0, 92, kHead, juce::Justification::centredLeft);
+    g.setFont (titleFont (25.0f));
+    g.drawFittedText (padLabel (selected) + "  " + proc.padName (selected), kPanelX + 12, 0, kPanelW - 110, kHead, juce::Justification::centredLeft, 1, 0.7f);
+    g.setFont (textFont (12.5f, false));
+    g.drawText ("Etudes ouvertes", kMargin + 94, 1, 94, kHead, juce::Justification::centredLeft);
+    drawBox (g, juce::Rectangle<int> (kPanelX, kHead, kPanelW, getHeight() - kHead - kMargin + 4).toFloat(), kPaper, 3, 4);
 }
 
 void RN64Editor::resized()
