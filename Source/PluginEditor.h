@@ -1,5 +1,6 @@
 #pragma once
 #include "PluginProcessor.h"
+#include "Lang.h"
 
 // 画面: 左に 4×4 のパッド (A〜D の 4 面を切り替える。左下が 1 番)、中央に選んでいるパッドのつまみ、右に全体のつまみ
 class RN64Editor : public juce::AudioProcessorEditor, private juce::Timer
@@ -24,13 +25,23 @@ private:
         juce::Font getComboBoxFont (juce::ComboBox&) override;
         juce::Font getPopupMenuFont() override;
         juce::Label* createSliderTextBox (juce::Slider&) override;
+        juce::Rectangle<int> getTooltipBounds (const juce::String&, juce::Point<int>, juce::Rectangle<int>) override;
+        void drawTooltip (juce::Graphics&, const juce::String&, int, int) override;
     };
-    struct PadView : juce::Component
+    // 説明文の言語の切り替え (JA | EN)。押した側の言語にする
+    struct LanguageSwitch : juce::Component, juce::SettableTooltipClient
+    {
+        LanguageSwitch();
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+    };
+    struct PadView : juce::Component, juce::TooltipClient
     {
         PadView (RN64Editor&, int);
         void resized() override;
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
+        juce::String getTooltip() override;
         RN64Editor& editor;
         RN64Processor& proc;
         int index;
@@ -51,6 +62,7 @@ private:
     void showBank (int);
     void refreshMapping();
     void tintKnobs();
+    void applyLanguage();  // 説明文を今の言語で入れ直す
     void timerCallback() override;
 
     // キットとパッドのメニュー
@@ -76,7 +88,9 @@ private:
     juce::TextButton kitButton, padButton { "Pad..." };
     std::unique_ptr<juce::FileChooser> chooser;
     std::array<juce::File, 2> lastFolder;  // [0] パッド、[1] キット
-    int shownNames = -1;
+    int shownNames = -1, shownLanguage = -1;
+    LanguageSwitch languageSwitch;
+    juce::TooltipWindow tooltipWindow { this, 600 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RN64Editor)
 };

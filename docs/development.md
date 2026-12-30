@@ -3,6 +3,7 @@
 ## 構成
 - `Source/Engine.h`：音源（JUCE を使わない）。パッド数は `Engine(n)` で決め、64 まで動く。同梱の 64 パッドのキットは `factoryKit()`
 - `Source/PluginProcessor.*`・`PluginEditor.*`：プラグインと画面
+- `Source/ParamHelp.h`：つまみの説明文（日英）。`Lang.h`・`AppSettings.h`：言語の切り替えと、その設定（`%APPDATA%\Etudes ouvertes\RN-64\settings.json`）。つまみやボタンを足したら説明文も足す（抜けは `RN64PluginTest` が見つける）
 - `Source/CpuCheck.cpp`：AVX2 のない CPU で落ちる前に止める（BZ-16 と同じ）
 - `tests/EngineTest.cpp`：音源の検査と試聴用 WAV。`tests/PluginTest.cpp`：プラグイン本体の検査と画面の PNG
 

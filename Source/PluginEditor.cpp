@@ -1,13 +1,15 @@
 #include "PluginEditor.h"
 #include "KitFile.h"
+#include "ParamHelp.h"
 
 namespace
 {
 const juce::Colour kSky (0xffaedcff), kPaper (0xffffffff), kInk (0xff15120f);
-const juce::Colour kRed (0xffff4b38), kYellow (0xffffc800), kViolet (0xffa98bff), kPink (0xffff8fc4);
+const juce::Colour kRed (0xffff4b38), kYellow (0xffffc800), kViolet (0xffa98bff), kPink (0xffff8fc4), kNote (0xfffff6d6);
 constexpr float kStill = 0.05f;  // これより小さな揺れでは、パッドの線を動かさない
 constexpr int kPadW = 116, kPadH = 92, kKnobW = 88, kKnobH = 92, kSideW = 236, kHead = 44, kGap = 8, kMargin = 12;
 constexpr int kPanelX = kMargin + 4 * (kPadW + kGap) + 8, kPanelW = 5 * kKnobW + 16, kSideX = kPanelX + kPanelW + 8;
+constexpr std::array<std::pair<const char*, const char*>, 6> kGlobalKnobs { { { "coupling", "Resonance" }, { "react", "React" }, { "link", "Bank Link" }, { "roomamount", "Room" }, { "gatetime", "Gate Time" }, { "output", "Output" } } };
 constexpr const char* kKeys = "ZXCVASDFQWER1234";  // パッドの番号の順 (左下から)
 }
 
@@ -136,6 +138,64 @@ juce::Label* RN64Editor::Look::createSliderTextBox (juce::Slider& s)
     return l;
 }
 
+// 説明文: 1 行目 (名前) は太字
+static juce::TextLayout layoutTooltip (const juce::String& tip)
+{
+    auto font = [] (int style) { return juce::Font (juce::FontOptions ("Yu Gothic UI", 15.0f, style)); };
+    const auto head = tip.upToFirstOccurrenceOf ("\n", false, false), rest = tip.fromFirstOccurrenceOf ("\n", true, false);
+    juce::AttributedString s;
+    s.setJustification (juce::Justification::centredLeft);
+    s.append (head, font (juce::Font::bold), kInk);
+    s.append (rest, font (juce::Font::plain), kInk);
+    juce::TextLayout layout;
+    layout.createLayoutWithBalancedLineLengths (s, 380.0f);
+    return layout;
+}
+
+// マウスのある側と反対へ広げて、指している物を隠さない
+juce::Rectangle<int> RN64Editor::Look::getTooltipBounds (const juce::String& tip, juce::Point<int> pos, juce::Rectangle<int> area)
+{
+    const auto layout = layoutTooltip (tip);
+    const int w = (int) std::ceil (layout.getWidth()) + 25, h = (int) std::ceil (layout.getHeight()) + 19;
+    return juce::Rectangle<int> (pos.x > area.getCentreX() ? pos.x - (w + 12) : pos.x + 24,
+                                 pos.y > area.getCentreY() ? pos.y - (h + 6) : pos.y + 10, w, h).constrainedWithin (area);
+}
+
+void RN64Editor::Look::drawTooltip (juce::Graphics& g, const juce::String& tip, int w, int h)
+{
+    const auto r = juce::Rectangle<int> (w, h).toFloat();
+    drawBox (g, r, kNote, 2.2f, 3);
+    layoutTooltip (tip).draw (g, r.withTrimmedRight (3).withTrimmedBottom (3).reduced (11, 8));
+}
+
+RN64Editor::LanguageSwitch::LanguageSwitch()
+{
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    setWantsKeyboardFocus (false);
+    setMouseClickGrabsKeyboardFocus (false);
+    setTooltip ("Language\n" + juce::String::fromUTF8 ("説明文の言語") + " / Language of these descriptions");
+}
+
+void RN64Editor::LanguageSwitch::paint (juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat();
+    drawBox (g, r, kPaper, 2.2f, 3);
+    auto left = r.withTrimmedRight (3).withTrimmedBottom (3), right = left.removeFromRight (left.getWidth() / 2);
+    const bool ja = Lang::isJapanese();
+    g.setColour (kInk);
+    g.fillRect (ja ? left : right);
+    g.setFont (textFont (14.0f));
+    g.setColour (ja ? kYellow : kInk);
+    g.drawText ("JA", left, juce::Justification::centred);
+    g.setColour (ja ? kInk : kYellow);
+    g.drawText ("EN", right, juce::Justification::centred);
+}
+
+void RN64Editor::LanguageSwitch::mouseDown (const juce::MouseEvent& e)
+{
+    Lang::set (e.x < getWidth() / 2 ? Lang::Id::ja : Lang::Id::en);
+}
+
 // 音の種類ごとの色。名前ではなく、つまみの値から決める (音を作り替えると、色も変わる)
 static juce::Colour soundColour (RN64Processor& p, int pad)
 {
@@ -193,11 +253,54 @@ void RN64Editor::PadView::mouseDown (const juce::MouseEvent& e)
     if (! e.mods.isPopupMenu()) proc.strikeFromUI (index, juce::jlimit (0.1f, 1.0f, (float) e.y / (float) getHeight() * 1.1f));
 }
 
+juce::String RN64Editor::PadView::getTooltip()
+{
+    return padLabel (index) + "  " + proc.padName (index) + "\n"
+         + Lang::tr ("クリックで叩く（下の方ほど強い）。右クリックは、叩かずに選ぶだけ。縁の線が動いている間は鳴っている",
+                     "Click to hit (harder towards the bottom). Right-click selects without hitting. The rim lines move while the pad is ringing");
+}
+
+// 説明文。つまみや選択欄では、名前と数値の欄に重ねても出るようにする
+void RN64Editor::applyLanguage()
+{
+    using Lang::tr;
+    shownLanguage = Lang::version();
+    auto set = [] (juce::SettableTooltipClient& c, const juce::String& tip)
+    {
+        c.setTooltip (tip);
+        if (auto* s = dynamic_cast<juce::Slider*> (&c))
+            for (auto* child : s->getChildren()) if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (child)) t->setTooltip (tip);
+    };
+    auto setKnob = [&set] (Knob& k, const juce::String& tip) { set (k.slider, tip); set (k.label, tip); };
+    for (size_t i = 0; i < kPadKnobs; ++i) setKnob (padKnobs[i], ParamHelp::pad (padParamDefs()[i].id));
+    for (size_t i = 0; i < global.size(); ++i) setKnob (global[i], ParamHelp::global (kGlobalKnobs[i].first));
+    set (roomType, ParamHelp::global ("roomtype"));
+    set (gateType, ParamHelp::global ("gatetype"));
+
+    const auto noteTip = tr ("MIDI Note\nこのパッドを鳴らす MIDI ノート。横にドラッグするか、ダブルクリックで数を入れる。同じノートのパッドは一緒に鳴る",
+                             "MIDI Note\nMIDI note that plays this pad. Drag sideways, or double-click to type a number. Pads with the same note play together");
+    set (note, noteTip);
+    set (mapLabel, noteTip);
+    set (choke, tr ("Choke\n止め合いの番号。同じ番号のパッドは、叩くと互いの音を止める（閉じたハイハットが、開いたハイハットを止めるように）。横にドラッグして変える",
+                    "Choke\nChoke group. Hitting a pad stops the others with the same number, as a closed hi-hat stops an open one. Drag sideways to change"));
+    set (kitButton, tr ("Kit\nキット（64 パッドと全体のつまみ）の保存と読み込み。読み込みは 1 回分だけ元に戻せる",
+                        "Kit\nSave or open a kit (all 64 pads and the global knobs). The last load can be undone"));
+    set (padButton, tr ("Pad\n選んでいるパッドの音の保存と読み込み。最初から入っている 64 の音も選べる",
+                        "Pad\nSave or open the sound of the selected pad, or pick one of the 64 factory sounds"));
+    for (int i = 0; i < rn64::kBanks; ++i)
+        set (bankButtons[(size_t) i], "Bank " + juce::String::charToString ((juce::juce_wchar) ('A' + i)) + "\n"
+             + tr ("この面の 16 パッドを出す（← → キーでも切り替え）。その面が鳴っている間は赤くなる",
+                   "Shows the 16 pads of this bank (or use the ← → keys). Turns red while the bank is ringing"));
+    for (auto& v : pads)
+        set (v->mute, tr ("Mute\nこのパッドの音だけを消す。叩けばほかのパッドは揺れるので、共鳴だけを聴ける",
+                          "Mute\nSilences only this pad. Hitting it still shakes the others, so you can hear the resonance alone"));
+    languageSwitch.repaint();
+}
+
 RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
 {
     setLookAndFeel (&look);
-    const std::array<std::pair<const char*, const char*>, 6> names { { { "coupling", "Resonance" }, { "react", "React" }, { "link", "Bank Link" }, { "roomamount", "Room" }, { "gatetime", "Gate Time" }, { "output", "Output" } } };
-    for (size_t i = 0; i < names.size(); ++i) { setUpKnob (global[i], names[i].second); attach (global[i], names[i].first); }
+    for (size_t i = 0; i < global.size(); ++i) { setUpKnob (global[i], kGlobalKnobs[i].second); attach (global[i], kGlobalKnobs[i].first); }
     for (int i = 0; i < rn64::kRooms; ++i) roomType.addItem (rn64::kRoomSpecs[(size_t) i].name, i + 1);
     for (int i = 0; i < rn64::kGates; ++i) gateType.addItem (rn64::kGateNames[(size_t) i], i + 1);
     for (auto* c : { &roomType, &gateType })
@@ -255,6 +358,9 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
     setWantsKeyboardFocus (true);
     setSize (kSideX + kSideW + kMargin, kHead + 4 * (kPadH + kGap) + kMargin - kGap + 36);
     sendLookAndFeelChange();  // 数値の欄は、親が決まる前に作られるので、色と書体をここで入れ直す
+    addAndMakeVisible (languageSwitch);
+    tooltipWindow.setOpaque (false);  // 影の角の外側は、下の画面が見える
+    applyLanguage();
     startTimerHz (40);
 }
 
@@ -400,6 +506,7 @@ void RN64Editor::useFile (bool kit, bool save, const juce::File& f)
 void RN64Editor::timerCallback()
 {
     refreshNames();
+    if (Lang::version() != shownLanguage) applyLanguage();  // ほかの RN-64 で切り替えたときも
     std::array<float, rn64::kBanks> most {};
     for (auto& v : pads)
     {
@@ -458,6 +565,7 @@ void RN64Editor::resized()
     kitButton.setBounds (kMargin + 4 * (kPadW + kGap) - kGap - 160, 9, 160, 26);
     for (int i = 0; i < rn64::kBanks; ++i) bankButtons[(size_t) i].setBounds (kMargin + 192 + i * 33, 9, 30, 26);
     padButton.setBounds (kPanelX + kPanelW - 84, 9, 84, 26);
+    languageSwitch.setBounds (kSideX + kSideW - 70, 9, 68, 26);
     const int rowH = (getHeight() - kMargin - kHead + kGap) / 4;
     for (int p = 0; p < (int) pads.size(); ++p)
         pads[(size_t) p]->setBounds (kMargin + (p % 4) * (kPadW + kGap), kHead + (3 - (p % rn64::kBank) / 4) * rowH, kPadW, rowH - kGap);

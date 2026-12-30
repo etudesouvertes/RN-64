@@ -1,4 +1,5 @@
 // プラグイン本体を DAW なしで動かす検査: MIDI・画面からの打撃・状態の保存。引数にフォルダーを渡すと、画面の PNG も書き出す
+#include "Lang.h"
 #include "PluginProcessor.h"
 #include "KitFile.h"
 #include <cstdio>
@@ -276,8 +277,52 @@ int main (int argc, char** argv)
 
     a.loadFactoryKit();
     a.loadFactoryPad (3, kit::Bell);
+    // 言語の設定は、試験用のファイルに書いて読み戻す (使っている人の設定には触らない)
+    const auto settings = juce::File::createTempFile (".json");
+    AppSettings::fileOverride() = settings;
+    Lang::set (Lang::Id::ja);
+    bool language = AppSettings::getString ("language") == "ja";
+    Lang::set (Lang::Id::en);
+    ok &= report ("the language is remembered", language && AppSettings::getString ("language") == "en");
+
     std::unique_ptr<juce::AudioProcessorEditor> ed (a.createEditor());
     ok &= report ("editor opens", ed != nullptr && ed->getWidth() > 0);
+
+    // 説明文: 触れる物すべてに、日英の両方があること。切り替えは、画面のタイマーで届く
+    juce::TooltipWindow* window = nullptr;
+    auto tips = [&]
+    {
+        juce::Thread::sleep (60);
+        juce::Timer::callPendingTimersSynchronously();
+        std::vector<std::pair<juce::Component*, juce::String>> found;
+        std::function<void (juce::Component&)> walk = [&] (juce::Component& c)
+        {
+            for (auto* child : c.getChildren())
+            {
+                if (auto* w = dynamic_cast<juce::TooltipWindow*> (child)) { window = w; continue; }
+                if (auto* t = dynamic_cast<juce::TooltipClient*> (child)) found.emplace_back (child, t->getTooltip());
+                walk (*child);
+            }
+        };
+        walk (*ed);
+        return found;
+    };
+    auto japanese = [] (const juce::String& s) { for (auto p = s.getCharPointer(); ! p.isEmpty(); ++p) if (*p >= 0x3000) return true; return false; };
+    const auto en = tips();
+    Lang::set (Lang::Id::ja);
+    const auto ja = tips();
+    bool complete = window != nullptr && en.size() == ja.size() && en.size() > 200;
+    juce::StringArray different;
+    for (size_t i = 0; complete && i < en.size(); ++i)
+    {
+        const bool switcher = en[i].second.startsWith ("Language");  // 切り替えの説明だけは、いつも両方で書く
+        const bool good = en[i].second.containsChar ('\n') && ja[i].second.containsChar ('\n') && japanese (ja[i].second) && (switcher || ! japanese (en[i].second));
+        if (! good) std::printf ("  no description: %s | %s\n", typeid (*en[i].first).name(), en[i].second.toRawUTF8());
+        complete &= good;
+        different.addIfNotAlreadyThere (en[i].second);
+    }
+    std::printf ("  %d places, %d descriptions\n", (int) en.size(), different.size());
+    ok &= report ("everything is described in both languages", complete);
     if (argc > 1)
     {
         juce::MidiBuffer m;
@@ -295,7 +340,20 @@ int main (int argc, char** argv)
         ed->keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
         ed->keyPressed (juce::KeyPress ('S'));
         snap (file.getSiblingFile ("editor_bank_d.png"));
+        // 説明文の見た目: 長いもの・端にあるものを、両方の言語で
+        for (auto id : { Lang::Id::ja, Lang::Id::en })
+        {
+            Lang::set (id);
+            int n = 0;
+            for (auto& [c, tip] : tips())
+            {
+                if (! c->isVisible() || ! (tip.startsWith ("Material") || tip.startsWith ("React") || tip.startsWith ("D06") || tip.startsWith ("Choke") || tip.startsWith ("Gate Type")) || dynamic_cast<juce::Label*> (c) != nullptr) continue;
+                window->displayTip (ed->localPointToGlobal (ed->getLocalArea (c, c->getLocalBounds()).getCentre()), tip);
+                snap (file.getSiblingFile (juce::String ("tip_") + (id == Lang::Id::ja ? "ja" : "en") + juce::String (++n) + ".png"));
+            }
+        }
     }
+    settings.deleteFile();
     std::printf ("%s\n", ok ? "all ok" : "FAILED");
     return ok ? 0 : 1;
 }
