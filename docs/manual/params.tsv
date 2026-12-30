@@ -1,0 +1,33 @@
+Resonance	0 % – 100 %	50 %
+React	0 % – 100 %	50 %
+Bank Link	0 % – 100 %	30 %
+Human	0 % – 100 %	0 %
+Room Type	Small Room / Large Room / Small Church / Large Church	Small Room
+Room	0 % – 100 %	50 %
+Gate Type	Studio Gate / Digital Gate	Studio Gate
+Gate Time	0.08 s – 0.60 s	0.28 s
+Output	0.00 x – 2.00 x	0.80 x
+A01 Tune	25.0 Hz – 2000 Hz	*
+A01 Material	0 % – 100 %	*
+A01 Decay	0.05 s – 8.00 s	*
+A01 Tone	0 % – 100 %	*
+A01 Hardness	0 % – 100 %	*
+A01 Position	0 % – 100 %	*
+A01 Bend	0.00 st – 24.00 st	*
+A01 Wires	0 % – 100 %	*
+A01 Density	0 % – 100 %	*
+A01 Shimmer	0 % – 100 %	*
+A01 Tube	0 % – 100 %	*
+A01 Send	0 % – 100 %	*
+A01 Mass	0.10 x – 10.00 x	*
+A01 React	0 % – 100 %	*
+A01 Level	0.00 x – 4.00 x	*
+A01 Pan	L 100 – R 100	*
+A01 Room Send	0 % – 100 %	100 %
+A01 Gate Send	0 % – 100 %	0 %
+A01 Gate Cut	0 % – 100 %	0 %
+A01 Pedal	0 % – 100 %	*
+A01 Hits	1 hit – 16 hits	1 hit
+A01 Spread	2.0 ms – 100.0 ms	20.0 ms
+A01 Air	0 % – 100 %	0 %
+A01 Mute	Off / On	Off

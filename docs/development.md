@@ -172,6 +172,12 @@ cmake --build build --config Release --target RN64_VST3 RN64_Standalone RN64Engi
 - `build/Release/RN64EngineTest.exe [出力フォルダー]`：無作為のキットを乱打して、演奏中に膨らまないことと、手を止めたあと減ることを確かめます（半分は、つまみの上限の 80 倍の結合で）。共鳴の量、結合による音程のずれ、処理速度も測ります。
 - `build/Release/RN64PluginTest.exe [出力フォルダー]`：MIDI の時刻、画面からの打撃、状態の保存、値の文字入力。
 
+## 配布物とマニュアル
+- `scripts\package.ps1`：ビルドし、マニュアルと部品のライセンスを作り、`dist` にインストーラーと zip をまとめる（DF-8 と同じ形）。Python・pandoc・Inno Setup 6 が必要。
+- マニュアルの本文は `docs/manual/manual.ja.md` と `manual.en.md`。`python tools/build_manual.py` で、言語ごとに 1 つの HTML を `build/manual` へ作る。
+- 図と、つまみ・パッドの一覧は、本物の画面と音源から作る。画面やつまみを変えたら、`RN64ManualShots` をビルドして `RN64ManualShots docs/manual` で作り直す。
+- 配る前の手作業の確認は[リリース前の確認](release-checklist.md)。
+
 ## 次に試すこと
 1. 耳で判断：面 B〜D の音の好み。Bank Link の初期値（30 %）は、ほかの面を使わない曲でも余計な響きにならないか
 2. 負荷：64 パッドを全部鳴らすと 1 コアの約 38 %（0.6 秒後は約 34 %。皮の高い響きを足す前は約 28 %）。余韻の長い板が眠るのを早める、使わない面を止める、など

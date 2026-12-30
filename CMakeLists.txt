@@ -101,3 +101,12 @@ target_link_libraries(RN64PromoRender PRIVATE RN64)
 if(MSVC)
     target_compile_options(RN64PromoRender PRIVATE /utf-8 /arch:AVX2 /bigobj /wd4100 /wd4244)
 endif()
+
+# マニュアルの図と、つまみ・パッドの一覧を、本物の画面と音源から作る: RN64ManualShots docs/manual
+add_executable(RN64ManualShots EXCLUDE_FROM_ALL tools/ManualShots.cpp)
+target_include_directories(RN64ManualShots PRIVATE Source $<TARGET_PROPERTY:RN64,INCLUDE_DIRECTORIES>)
+target_compile_definitions(RN64ManualShots PRIVATE $<TARGET_PROPERTY:RN64,COMPILE_DEFINITIONS>)
+target_link_libraries(RN64ManualShots PRIVATE RN64)
+if(MSVC)
+    target_compile_options(RN64ManualShots PRIVATE /utf-8 /arch:AVX2)
+endif()

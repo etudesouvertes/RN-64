@@ -35,6 +35,8 @@
 
 ハイハットとシンバルの Tune は、聞こえる音程ではなく、板の大きさにあたります。
 
+使い方の全体は、マニュアル（[日本語](docs/manual/manual.ja.md)・[English](docs/manual/manual.en.md)）にあります。
+
 ## 動く環境
 Windows 10 / 11（64 ビット）、AVX2 に対応した CPU。
 
