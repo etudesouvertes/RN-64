@@ -93,12 +93,15 @@ struct ModeTables
         const float a = (float) (x - k);
         return highShape[i][k] * (1 - a) + highShape[i][k + 1] * a;
     }
+    // 高い響きの、打点の角度による強さ (角度 0 で 1)
+    float highTurn (int i, double angle) const { return (float) std::cos (highM[i] * angle); }
     float plate (int i, double x, double y) const
     {
         return 2.0f * (float) (std::sin (plateMx[i] * kPi * x) * std::sin (plateMy[i] * kPi * y));
     }
 
 private:
+    double highM[kHigh] {};
     ModeTables()
     {
         struct Mode { double z; int m, n; };
@@ -179,6 +182,7 @@ private:
         {
             const auto [z, m] = h[(size_t) i];
             highLog[i] = std::log (z / z0);
+            highM[i] = m;
             const double norm = (m == 0 ? 1.0 : std::sqrt (2.0)) / std::abs (std::cyl_bessel_j (m + 1.0, z));
             for (int k = 0; k < kR; ++k) highShape[i][k] = (float) (norm * std::cyl_bessel_j ((double) m, z * k / (kR - 1.0)));
             const double stands = z / 4 * z * std::log (hi / lo) / (kHigh - 1);  // 膜のモードは、z の幅 1 あたり約 z / 4 個
@@ -213,6 +217,8 @@ public:
         hpCoef = (float) std::exp (-2.0 * kPi * 1800.0 / fs);
         lpCoef = 1.0f - (float) std::exp (-2.0 * kPi * std::min (9000.0, 0.4 * fs) / fs);
         dirty = true;
+        handRng = handSeed;
+        shiftX = shiftY = 0;
         reset();
     }
 
@@ -231,7 +237,7 @@ public:
         chokeMul = 1;
     }
 
-    void setSeed (std::uint32_t s) { rng = s; }
+    void setSeed (std::uint32_t s) { rng = s; handSeed = handRng = s * 2654435761u + 1; }
     void setTarget (const PadParams& p) { target = p; }
     const PadParams& params() const { return now; }
     const PadParams& goal() const { return target; }
@@ -267,7 +273,7 @@ public:
         // 周波数を b で割るだけでは足りない (sin は直線ではないので、b が 1.6 を超えると 2 を超えて発散した)
         const double top = fs / kPi * std::asin (0.89 / std::pow (2.0, std::max (0.0f, now.bend) / 12.0));
         const double loss = 6.0 * std::pow (0.004, (double) now.tone);
-        const double strikeR = 0.92 * now.position;
+        placeStrike();
         const double count = kMinModes * std::pow ((double) kModes / kMinModes, (double) now.density);
         const int used = std::min (kModes, ((int) std::ceil (count) + 7) / 8 * 8);
         for (int i = used; i < modes; ++i) silence (i);
@@ -291,7 +297,9 @@ public:
             c2[i] = omega2[i] * dt * dinv;
             c1[i] = (float) ((1.0 - sig * dt) / (1.0 + sig * dt));
             auto mix = [&] (float drum, float plate) { return (float) (s * fade * ((1 - m) * drum + m * plate)); };
-            phs[i] = mix (m < 1 ? t.drum (i, strikeR, 0.0) : 0.0f, m > 0 ? t.plate (i, 0.5 - 0.42 * now.position, 0.5 - 0.37 * now.position) : 0.0f) * dinv;
+            hitScale[i] = s * fade;
+            hitLoss[i] = dinv;
+            phs[i] = hitShape (i);
             phcRaw[i] = mix (t.portDrum[i], t.portPlate[i]);
             phc[i] = phcRaw[i] * dinv;
             // 収音点。音量が重さで変わらないように、s を 2 回打ち消す (叩く側と拾う側)。
@@ -309,19 +317,32 @@ public:
     }
 
     // hold: 打ってから、Gate Cut が余韻を切るまでのサンプル数
-    void strike (float velocity, int hold = 0)
+    // human: 叩くたびの揺らぎ (0〜1)。打点・硬さ・強さを少しずつ散らす。タイミングは変えない
+    void strike (float velocity, int hold = 0, float human = 0)
     {
         sinceHit = 0;
         holdLeft = hold;
         velocity = std::clamp (velocity, 0.0f, 1.0f);
-        const double ms = 9.0 * std::pow (0.22 / 9.0, (double) now.hardness) * (1.45 - 0.6 * velocity);
+        float harder = 0;
+        if (human > 0 || shiftX != 0 || shiftY != 0)
+        {
+            shiftX = human * kHumanPlace * scatter();
+            shiftY = human * kHumanPlace * scatter();
+            harder = human * kHumanHard * scatter();
+            velocity *= std::exp (human * kHumanLevel * scatter());
+            placeStrike();
+            for (int i = 0; i < modes; ++i) if (omega2[i] > 0) phs[i] = hitShape (i);
+            for (int i = kModes; i < kModes + high; ++i) if (omega2[i] > 0) phs[i] = hitShape (i);
+        }
+        const float hard = std::clamp (now.hardness + harder, 0.0f, 1.0f), tipHard = std::clamp (target.hardness + harder, 0.0f, 1.0f);
+        const double ms = 9.0 * std::pow (0.22 / 9.0, (double) hard) * (1.45 - 0.6 * velocity);
         pulseLen = std::max (2, (int) (ms * 0.001 * fs));
         pulsePos = 0;
         pulseAmp = velocity * velocity * 2.0f / (float) (pulseLen * dt);  // 力積が強さだけで決まる
         tipLen = std::max (4, (int) (0.00022 * fs / (0.6 + 0.4 * velocity)));
         tipPos = 0;
         highAwake = true;
-        tipAmp = kTip * skin (target) * target.hardness * target.hardness * velocity * velocity * 2.0f / (float) (tipLen * dt);
+        tipAmp = kTip * skin (target) * tipHard * tipHard * velocity * velocity * 2.0f / (float) (tipLen * dt);
         bendEnv = velocity;
         chokeMul = 1;
         awake = true;
@@ -462,6 +483,34 @@ public:
     float gainL = 1, gainR = 1;
 
 private:
+    // 打点を、面の上の位置に直す。揺らぎの分だけ、縦横にずらす。太鼓は半径と角度、板は縦と横
+    void placeStrike()
+    {
+        const double x = now.position + shiftX, y = shiftY;
+        hitR = 0.92 * std::min (1.0, std::sqrt (x * x + y * y));
+        hitAngle = y == 0 && x >= 0 ? 0.0 : std::atan2 (y, x);
+        const double px = std::clamp ((double) now.position + shiftX, 0.0, 1.0), py = std::clamp ((double) now.position + shiftY, 0.0, 1.0);
+        plateX = 0.5 - 0.42 * px;
+        plateY = 0.5 - 0.37 * py;
+    }
+    // 打点に加えた力が、モード i をどれだけ動かすか。外から入れる力の分け方だけなので、変えても鳴っている響きや安定性には影響しない
+    float hitShape (int i) const
+    {
+        const auto& t = ModeTables::get();
+        const float m = std::clamp (now.material, 0.0f, 1.0f);
+        const bool upper = i >= kModes;
+        const int k = upper ? i - kModes : i;
+        const float drum = m >= 1 ? 0.0f : upper ? t.high (k, hitR) * (hitAngle == 0 ? 1.0f : t.highTurn (k, hitAngle)) : t.drum (k, hitR, hitAngle);
+        const float plate = m > 0 ? t.plate (upper ? kMinModes + k : k, plateX, plateY) : 0.0f;
+        return (float) (hitScale[i] * ((1 - m) * drum + m * plate)) * hitLoss[i];
+    }
+    float scatter()  // 平均 0、標準偏差 1 の正規分布に近い乱数。雑音の乱数とは分ける
+    {
+        float s = 0;
+        for (int k = 0; k < 6; ++k) { handRng = handRng * 1664525u + 1013904223u; s += (float) (std::int32_t) handRng * (1.0f / 2147483648.0f); }
+        return std::clamp (s * 0.7071f, -2.0f, 2.0f);  // 極端に外れた打は出さない
+    }
+
     void silence (int i)
     {
         omega2[i] = c1[i] = c2[i] = phs[i] = php[i] = q[i] = v[i] = 0;
@@ -490,8 +539,9 @@ private:
                 omega2[i] = (float) (om * om);
                 c1[i] = (float) ((1.0 - sig * dt) / (1.0 + sig * dt));
                 c2[i] = (float) (om * om * dt / (1.0 + sig * dt));
-                const float plate = m > 0 ? t.plate (kMinModes + j, 0.5 - 0.42 * now.position, 0.5 - 0.37 * now.position) : 0.0f;
-                phs[i] = (float) (s * ((1 - m) * t.high (j, 0.92 * now.position) + m * plate) / (1.0 + sig * dt));
+                hitScale[i] = s;
+                hitLoss[i] = (float) (1.0 / (1.0 + sig * dt));
+                phs[i] = hitShape (i);
                 // 縁を叩くと高い響きが出すぎたので、縁ほど控えめにする
                 php[i] = (float) (s * now.mass * amount * ((1 - m) * t.highPick[j] * kHighLevel * (1 - 0.6 * now.position) + m * t.pickPlate[kMinModes + j]));
                 high = j + 1;
@@ -672,7 +722,11 @@ private:
     bool shutting = false;
     float pulseAmp = 0, tipAmp = 0, bendEnv = 0, bendRange = 0, bendDecay = 0;
     float wireEnv = 0, wireRelease = 0, hpCoef = 0, hpState = 0, hpPrev = 0, lpCoef = 0, lpState = 0;
-    std::uint32_t rng = 1;
+    std::uint32_t rng = 1, handRng = 1, handSeed = 1;
+    // 揺らぎ 100 % での、打点 (0〜1 の幅)・硬さ・強さの対数の標準偏差
+    static constexpr float kHumanPlace = 0.10f, kHumanHard = 0.07f, kHumanLevel = 0.07f;
+    float shiftX = 0, shiftY = 0, hitLoss[kAllModes] {};
+    double hitScale[kAllModes] {}, hitR = 0, hitAngle = 0, plateX = 0.5, plateY = 0.5;
 };
 
 class Engine
@@ -713,12 +767,14 @@ public:
     void setReact (float r) { reactTarget = std::clamp (r, 0.0f, 1.0f); }
     // ハイハットのペダル。0 = 開く、1 = 閉じる
     void setPedal (float c) { pedalTarget = std::clamp (c, 0.0f, 1.0f); }
+    // 叩くたびの揺らぎ。0 = 毎回同じ
+    void setHuman (float h) { human = std::clamp (h, 0.0f, 1.0f); }
     float pedalRattle = 1;  // 試験用: 半開きでぶつかる音の倍率
     void strike (int p, float velocity)
     {
         if (p < 0 || p >= size()) return;
         auto& pd = pads[(size_t) p];
-        pd.strike (velocity, (int) (gate.seconds() * fs));
+        pd.strike (velocity, (int) (gate.seconds() * fs), human);
         if (const auto& t = pd.goal(); t.gate > 0 && t.level > 0) gate.strike (std::clamp (velocity, 0.0f, 1.0f), t.gate);
         busStale = true;
         openTarget = std::max (openTarget, std::clamp (velocity, 0.0f, 1.0f) * pads[(size_t) p].params().react);
@@ -994,6 +1050,7 @@ private:
     static constexpr double kMaxRate = 10;  // Coupling 100% で、重さ 1 のパッドどうしがやり取りする速さ (1/秒)
     static constexpr float kOut = 0.02f;
     std::vector<Pad> pads;
+    float human = 0;
     std::array<std::uint8_t, kMaxPads> outs {}, route {};  // 選んだ出口と、実際に出す出口
     std::vector<Vec> con, conLink;  // 結合の係数 (バスごとに a, b)。面の中と、面どうし
     std::array<Mat, kBanks> mBank {}, mCross {};

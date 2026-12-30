@@ -144,6 +144,7 @@ int main (int argc, char** argv)
                         if (b % 8 == 0) e.strike ((int) (u (g) * (float) n), u (g));
                         if (b % 50 == 0) e.setReact (u (g));
                         if (b % 30 == 0) e.setPedal (u (g));
+                        if (b % 40 == 0) e.setHuman (u (g));
                         if (b % 40 == 0) e.setPad ((int) (u (g) * (float) n), rnd());  // 鳴らしながら素材・音程・重さを動かす
                         e.render (L.data(), R.data(), 256);
                         // 重さをかけて、叩いた強さと比べられる量にする
@@ -450,6 +451,38 @@ int main (int argc, char** argv)
         return a == 0;
     } });
 
+    // 揺らぎ: 0 % なら毎回同じ。上げるほど 1 打ごとの音量と明るさが散るが、平均の音量は変わらない
+    checks.push_back ({ "human: hits differ, level stays", [] (std::string& d)
+    {
+        bool ok = true;
+        for (int pad : { (int) kit::Kick, (int) kit::Snare, (int) kit::FloorTom, (int) kit::ClosedHat, (int) kit::Ride })
+        {
+            d += factoryKit()[(size_t) pad].name + text (": ");
+            double spread[3] {}, mean[3] {};
+            for (int h = 0; h < 3; ++h)
+            {
+                Engine e (kKitPads); loadKit (e, kKitPads); e.setHuman (0.5f * (float) h); e.prepare (48000);
+                auto pp = factoryKit()[(size_t) pad].p; pp.wires = 0; e.setPad (pad, pp);  // 響き線の雑音は、もともと毎回違う
+                play (e, {}, 0.3, 48000);
+                std::vector<double> level, tone;
+                for (int k = 0; k < 40; ++k)
+                {
+                    e.pad (pad).reset();
+                    const auto x = play (e, { { 0, pad, 0.8f } }, 0.12, 48000);
+                    double p = 1e-20, q = 1e-20;
+                    for (size_t i = 1; i < x.size(); ++i) { p += (double) x[i] * x[i]; q += (double) (x[i] - x[i - 1]) * (x[i] - x[i - 1]); }
+                    level.push_back (10 * std::log10 (p)); tone.push_back (100 * std::log (std::sqrt (q / p)));
+                }
+                auto stat = [] (const std::vector<double>& a) { double m = 0, s = 0; for (double v : a) m += v / (double) a.size(); for (double v : a) s += (v - m) * (v - m) / (double) a.size(); return std::pair { m, std::sqrt (s) }; };
+                mean[h] = stat (level).first; spread[h] = stat (level).second;
+                d += text ("%.1f dB/%.0f%% ", spread[h], stat (tone).second);
+            }
+            d += text ("(mean %+.1f) | ", mean[2] - mean[0]);
+            ok &= spread[0] < 1e-3 && spread[1] > 0.2 && spread[2] > spread[1] && std::abs (mean[2] - mean[0]) < 2;
+        }
+        return ok;
+    } });
+
     // ペダル: 踏むほど余韻が短くなり、鳴っている途中で踏んでも締まる。効かせていないパッドは変わらない
     auto hatTail = [] (float from, float to, int pad, float rattle, std::string* d)
     {
@@ -542,6 +575,30 @@ int main (int argc, char** argv)
                 auto L = play (e, hat, 22.5, 48000, &R);
                 std::printf ("%-28s peak %.1f dB\n", name, db (std::max (peak (L, 0, L.size()), peak (R, 0, R.size()))));
                 writeWav (dir + "/" + name + ".wav", L, R, 48000);
+            });
+        // 揺らぎ: 同じ強さのハイハット・スネア・タム・ライドの連打と、強弱を付けない 8 ビート
+        std::vector<Hit> human;
+        for (int i = 0; i < 16; ++i) human.push_back ({ 0.1 + i * 0.13, kit::ClosedHat, 0.75f });
+        for (int i = 0; i < 16; ++i) human.push_back ({ 2.6 + i * 0.13, kit::Snare, 0.7f });
+        for (int i = 0; i < 12; ++i) human.push_back ({ 5.2 + i * 0.17, i < 6 ? kit::HighTom : kit::FloorTom, 0.75f });
+        for (int i = 0; i < 12; ++i) human.push_back ({ 7.8 + i * 0.2, kit::Ride, 0.7f });
+        for (int i = 0; i < 48; ++i)
+        {
+            const double at = 11.2 + i * 0.25; const int k = i % 8;
+            if (k == 0 || k == 3 || k == 4) human.push_back ({ at, kit::Kick, 0.9f });
+            if (k == 2 || k == 6) human.push_back ({ at, kit::Snare, 0.85f });
+            human.push_back ({ at, kit::ClosedHat, 0.75f });
+        }
+        for (int h : { 0, 50, 100 })
+            jobs.emplace_back ([dir, human, h]
+            {
+                Engine e (kKitPads); loadKit (e, kKitPads); e.setHuman ((float) h / 100);
+                e.setCoupling (0.5f); e.setReact (0.5f); e.setLink (0.3f); e.setRoom (0, 0.5f); e.prepare (48000);
+                std::vector<float> R;
+                auto L = play (e, human, 24.5, 48000, &R);
+                for (auto* x : { &L, &R }) for (float& s : *x) s *= 1.2f;
+                std::printf ("human %d %%  peak %.1f dB\n", h, db (std::max (peak (L, 0, L.size()), peak (R, 0, R.size()))));
+                writeWav (dir + "/human_" + std::to_string (h) + ".wav", L, R, 48000);
             });
         auto write = [&] (const std::string& name, int resonance, int react, const std::vector<Hit>& h, double secs, int link = 0)
         {

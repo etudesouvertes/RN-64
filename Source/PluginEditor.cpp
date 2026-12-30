@@ -9,7 +9,7 @@ const juce::Colour kRed (0xffff4b38), kYellow (0xffffc800), kViolet (0xffa98bff)
 constexpr float kStill = 0.05f;  // これより小さな揺れでは、パッドの線を動かさない
 constexpr int kPadW = 116, kPadH = 92, kKnobW = 88, kKnobH = 92, kSideW = 236, kHead = 44, kGap = 8, kMargin = 12;
 constexpr int kPanelX = kMargin + 4 * (kPadW + kGap) + 8, kPanelW = 5 * kKnobW + 16, kSideX = kPanelX + kPanelW + 8;
-constexpr std::array<std::pair<const char*, const char*>, 6> kGlobalKnobs { { { "coupling", "Resonance" }, { "react", "React" }, { "link", "Bank Link" }, { "roomamount", "Room" }, { "gatetime", "Gate Time" }, { "output", "Output" } } };
+constexpr std::array<std::pair<const char*, const char*>, 7> kGlobalKnobs { { { "coupling", "Resonance" }, { "react", "React" }, { "link", "Bank Link" }, { "roomamount", "Room" }, { "gatetime", "Gate Time" }, { "output", "Output" }, { "human", "Human" } } };
 constexpr const char* kKeys = "ZXCVASDFQWER1234";  // パッドの番号の順 (左下から)
 }
 
@@ -656,7 +656,8 @@ void RN64Editor::resized()
     choke.setBounds (row.removeFromLeft (130).reduced (3, 0));
     out.setBounds (row.withTrimmedLeft (3).withTrimmedRight (5));
     const int half = kSideW / 2;
-    place (global[0], { kSideX, kHead, kSideW, 122 });
+    place (global[0], { kSideX, kHead, half, 122 });
+    place (global[6], { kSideX + half, kHead + 34, half, 88 });
     place (global[1], { kSideX, kHead + 126, half, 88 });
     place (global[2], { kSideX + half, kHead + 126, half, 88 });
     // 左に部屋、右にゲートリバーブ

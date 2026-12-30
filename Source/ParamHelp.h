@@ -78,6 +78,8 @@ inline juce::String global (const juce::String& id)
                       "Gate Type\nKind of gated reverb. Studio cuts off a heavily compressed reverb; Digital stays level, then stops. Only pads with Gate Send turned up are affected" },
         { "gatetime", "Gate Time\n叩いてから、ゲートリバーブが切れるまでの長さ（秒）。Gate Cut が余韻を切るまでの長さもこれで決まる",
                       "Gate Time\nTime from the hit until the gated reverb is cut off (seconds). Gate Cut uses the same time" },
+        { "human", "Human\n叩くたびに、打点・硬さ・強さを少しずつ変える度合い。0 % では毎回同じ。タイミングは変えない。書き出すたびに、揺れ方は同じとは限らない",
+                   "Human\nHow much each hit varies in place, hardness and strength. At 0 % every hit is the same. Timing is never changed. The variation may differ from one render to the next" },
         { "output", "Output\n全体の音量", "Output\nOverall volume" },
     };
     return find (entries, id);

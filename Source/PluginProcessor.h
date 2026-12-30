@@ -112,6 +112,7 @@ private:
     std::atomic<float>* rawRoomAmount = nullptr;
     std::atomic<float>* rawGateType = nullptr;
     std::atomic<float>* rawGateTime = nullptr;
+    std::atomic<float>* rawHuman = nullptr;
     std::array<std::atomic<float>, kPads> uiStrike {};
     RepeatClock repeat;
     double fs = 48000;

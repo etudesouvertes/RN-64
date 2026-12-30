@@ -76,7 +76,7 @@ private:
     RN64Processor& proc;
     Look look;
     std::vector<std::unique_ptr<PadView>> pads;
-    std::array<Knob, 6> global;               // Resonance・React・Bank Link・Room・Gate Time・Output
+    std::array<Knob, 7> global;               // Resonance・React・Bank Link・Room・Gate Time・Output・Human
     juce::ComboBox roomType, gateType;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> roomTypeAttachment, gateTypeAttachment;
     std::array<juce::TextButton, rn64::kBanks> bankButtons;

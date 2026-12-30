@@ -408,6 +408,43 @@ int main (int argc, char** argv)
         ok &= report ("outputs are kept in kits and projects", kept && q.padOut (5) == 3 && q.padOut (60) == 8 && r.padOut (5) == 0);
     }
 
+    // 揺らぎ: 0 % では毎回同じ、上げると 1 打ごとに違う。キットに残り、値のない古い状態では 0 %
+    {
+        auto two = [] (float human)
+        {
+            RN64Processor p;
+            for (auto* id : { "coupling", "roomamount" }) p.apvts.getParameter (id)->setValueNotifyingHost (0);
+            p.apvts.getParameter ("human")->setValueNotifyingHost (human);
+            p.prepareToPlay (48000, 512);
+            float level[2] {};
+            for (auto& l : level)
+            {
+                juce::AudioBuffer<float> b (2, 512);
+                juce::MidiBuffer m;
+                m.addEvent (juce::MidiMessage::allSoundOff (10), 0);
+                m.addEvent (juce::MidiMessage::noteOn (10, p.padNote (kit::ClosedHat), 0.8f), 0);
+                for (int k = 0; k < 12; ++k) { p.processBlock (b, m); m.clear(); l += b.getRMSLevel (0, 0, 512); }
+            }
+            return std::abs (level[0] / level[1] - 1);
+        };
+        ok &= report ("Human makes each hit different", two (0) < 1e-4f && two (1) > 1e-3f);
+        RN64Processor p, q;
+        auto amount = [] (RN64Processor& x) { return x.apvts.getRawParameterValue ("human")->load(); };
+        bool good = amount (p) == 0.0f;
+        p.apvts.getParameter ("human")->setValueNotifyingHost (0.5f);
+        juce::MemoryBlock st;
+        juce::String notice;
+        p.getStateInformation (st);
+        const auto f = juce::File::createTempFile (".rn64kit");
+        good = good && p.saveKit (f).isEmpty() && q.loadKit (f, notice).isEmpty() && std::abs (amount (q) - 0.5f) < 1e-3f;
+        f.deleteFile();
+        auto xml = juce::AudioProcessor::getXmlFromBinary (st.getData(), (int) st.getSize());
+        for (int i = xml->getNumChildElements(); --i >= 0;) if (xml->getChildElement (i)->getStringAttribute ("id") == "human") xml->removeChildElement (xml->getChildElement (i), true);
+        juce::AudioProcessor::copyXmlToBinary (*xml, st);
+        q.setStateInformation (st.getData(), (int) st.getSize());
+        ok &= report ("Human is kept, and off in old projects", good && amount (q) == 0.0f);
+    }
+
     // ハイハットのペダル: CC4 で閉じると余韻が縮む。演奏の操作なので、保存しない
     {
         auto tail = [&] (int cc, int pad)
@@ -503,7 +540,7 @@ int main (int argc, char** argv)
             int n = 0;
             for (auto& [c, tip] : tips())
             {
-                if (! c->isVisible() || ! (tip.startsWith ("Material") || tip.startsWith ("React") || tip.startsWith ("D06") || tip.startsWith ("Choke") || tip.startsWith ("Gate Type") || tip.startsWith ("Repeat\n") || tip.startsWith ("Hat Pedal") || tip.startsWith ("Out\n")) || dynamic_cast<juce::Label*> (c) != nullptr) continue;
+                if (! c->isVisible() || ! (tip.startsWith ("Material") || tip.startsWith ("React") || tip.startsWith ("D06") || tip.startsWith ("Choke") || tip.startsWith ("Gate Type") || tip.startsWith ("Repeat\n") || tip.startsWith ("Hat Pedal") || tip.startsWith ("Out\n") || tip.startsWith ("Human")) || dynamic_cast<juce::Label*> (c) != nullptr) continue;
                 window->displayTip (ed->localPointToGlobal (ed->getLocalArea (c, c->getLocalBounds()).getCentre()), tip);
                 snap (file.getSiblingFile (juce::String ("tip_") + (id == Lang::Id::ja ? "ja" : "en") + juce::String (++n) + ".png"));
             }

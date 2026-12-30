@@ -38,7 +38,7 @@ juce::String padParamId (int pad, const char* id)
 
 // あとから加えたつまみ。それを知らない古いファイルや DAW の状態では、同梱の音の値ではなく、効かない値 (0) で読む。
 // 同梱の値で読むと、前に作った音に、入れていない効果が加わってしまう
-static bool addedLater (const juce::String& id) { return id == "tube" || id == "roomamount"; }
+static bool addedLater (const juce::String& id) { return id == "tube" || id == "roomamount" || id == "human"; }
 
 juce::String padLabel (int pad)
 {
@@ -86,6 +86,7 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     for (auto* g : rn64::kGateNames) gates.add (g);
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "gatetype", 1 }, "Gate Type", gates, 0));
     layout.add (makeParam ("gatetime", "Gate Time", rn64::kGateMin, rn64::kGateMax, 0.28f, 0.28f, "s"));
+    layout.add (makeParam ("human", "Human", 0, 1, 0.5f, 0, "%"));
     for (int p = 0; p < RN64Processor::kPads; ++p)
     {
         const auto& kit = rn64::factoryKit()[(size_t) p];
@@ -126,6 +127,7 @@ RN64Processor::RN64Processor()
     rawRoomAmount = apvts.getRawParameterValue ("roomamount");
     rawGateType = apvts.getRawParameterValue ("gatetype");
     rawGateTime = apvts.getRawParameterValue ("gatetime");
+    rawHuman = apvts.getRawParameterValue ("human");
     for (int p = 0; p < kPads; ++p)
     {
         for (size_t i = 0; i < kPadKnobs; ++i) raw[(size_t) p][i] = apvts.getRawParameterValue (padParamId (p, padParamDefs()[i].id));
@@ -149,6 +151,7 @@ void RN64Processor::pushParams()
     engine.setLink (rawLink->load());
     engine.setRoom (juce::roundToInt (rawRoomType->load()), rawRoomAmount->load());
     engine.setGate (juce::roundToInt (rawGateType->load()), rawGateTime->load());
+    engine.setHuman (rawHuman->load());
     engine.setPedal (hatPedal.load());
     outGain.setTargetValue (rawOutput->load());
     for (int p = 0; p < kPads; ++p)
@@ -287,6 +290,7 @@ void RN64Processor::setStateInformation (const void* data, int size)
         state.appendChild (v, nullptr);
     };
     fillOld ("roomamount", "coupling");
+    fillOld ("human", "coupling");
     for (int p = 0; p < kPads; ++p)
         for (auto& d : padParamDefs()) fillOld (padParamId (p, d.id), padParamId (p, "tune"));
     apvts.replaceState (state);
@@ -337,7 +341,7 @@ void RN64Processor::setPadName (int pad, const juce::String& name)
     updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
-static const char* const kGlobalIds[] { "coupling", "react", "link", "output", "roomtype", "roomamount", "gatetype", "gatetime" };
+static const char* const kGlobalIds[] { "coupling", "react", "link", "output", "roomtype", "roomamount", "gatetype", "gatetime", "human" };
 
 juce::String RN64Processor::saveKit (const juce::File& file)
 {
