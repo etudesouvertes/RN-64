@@ -22,6 +22,7 @@ class RN64Processor : public juce::AudioProcessor
 public:
     static constexpr int kPads = rn64::kKitPads;
     static constexpr int kChokeGroups = 8;
+    static constexpr int kOuts = rn64::Engine::kOuts;
 
     RN64Processor();
 
@@ -76,6 +77,8 @@ public:
     int padChoke (int pad) const { return chokes[(size_t) pad].load(); }  // 同じ番号のパッドは互いに止め合う。0 = なし
     void setPadNote (int pad, int note);
     void setPadChoke (int pad, int group);
+    int padOut (int pad) const { return outs[(size_t) pad].load(); }  // 個別出力。0 = Main、1〜8 = Out 1〜8
+    void setPadOut (int pad, int out);
 
     juce::String padName (int pad) const { const juce::ScopedLock l (nameLock); return names[(size_t) pad]; }
     std::atomic<int> nameVersion { 0 };  // 名前が変わるたびに増える (画面用)
@@ -96,7 +99,7 @@ private:
     juce::String kit;
     std::array<juce::String, kPads> names;
     juce::MemoryBlock undoState;
-    std::array<std::atomic<int>, kPads> notes {}, chokes {};
+    std::array<std::atomic<int>, kPads> notes {}, chokes {}, outs {};
 
     rn64::Engine engine { kPads };
     std::array<std::array<std::atomic<float>*, kPadKnobs>, kPads> raw {};

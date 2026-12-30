@@ -344,6 +344,70 @@ int main (int argc, char** argv)
         ok &= report ("repeat: stops with the window", ! p.repeatOn.load());
     }
 
+    // 個別出力: 選んだパッドだけがその出口から出て、全部を足すと、1 本で出したときと同じになる
+    {
+        auto play = [&] (int channels, std::vector<std::pair<int, int>> outs, float resonance, float room, std::vector<int> hits)
+        {
+            RN64Processor p;
+            p.apvts.getParameter ("coupling")->setValueNotifyingHost (resonance);
+            p.apvts.getParameter ("roomamount")->setValueNotifyingHost (room);
+            for (auto [pad, out] : outs) p.setPadOut (pad, out);
+            p.prepareToPlay (48000, 512);
+            juce::AudioBuffer<float> all (channels, 512 * 40), b (channels, 512);
+            juce::MidiBuffer m;
+            for (int pad : hits) m.addEvent (juce::MidiMessage::noteOn (10, p.padNote (pad), 0.9f), 77);
+            for (int k = 0; k < 40; ++k)
+            {
+                p.processBlock (b, m);
+                m.clear();
+                for (int c = 0; c < channels; ++c) all.copyFrom (c, k * 512, b, c, 0, 512);
+            }
+            return all;
+        };
+        const std::vector<std::pair<int, int>> split { { kit::Snare, 1 }, { kit::Kick, 2 }, { kit::Ride, 8 } };
+        const std::vector<int> three { kit::Kick, kit::Snare, kit::Ride, kit::LowTom };
+        const int all = 2 + 2 * RN64Processor::kOuts, n = 512 * 40;
+        const auto whole = play (all, {}, 0.5f, 0.5f, three), parts = play (all, split, 0.5f, 0.5f, three);
+        float worst = 0, unused = 0;
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < n; ++i)
+            {
+                float sum = 0;
+                for (int o = c; o < all; o += 2) sum += parts.getSample (o, i);
+                worst = juce::jmax (worst, std::abs (sum - whole.getSample (c, i)));
+            }
+        for (int c = 2; c < all; ++c) if (c / 2 != 1 && c / 2 != 2 && c / 2 != 8) unused = juce::jmax (unused, parts.getMagnitude (c, 0, n));
+        std::printf ("  sum of the outputs vs one output: differs by %.1f dB\n", juce::Decibels::gainToDecibels (worst, -200.0f));
+        ok &= report ("outputs add up to the same sound", worst < 1e-4f && unused == 0 && parts.getMagnitude (2, 0, n) > 0.01f && parts.getMagnitude (4, 0, n) > 0.01f && parts.getMagnitude (16, 0, n) > 0.001f);
+
+        // キックだけを叩く。スネアの出口には、共鳴の分だけが出る。部屋の響きは Main に残る
+        const auto shaken = play (all, split, 0.5f, 0, { kit::Kick }), alone = play (all, split, 0, 0, { kit::Kick }), room = play (all, split, 0, 1, { kit::Kick });
+        ok &= report ("an output carries its own resonance", shaken.getMagnitude (2, 0, n) > 1e-4f && alone.getMagnitude (2, 0, n) == 0 && alone.getMagnitude (0, 0, n) == 0);
+        ok &= report ("the room stays on Main", room.getMagnitude (0, 0, n) > 0.01f);
+
+        // 出口が 1 つしかないとき (スタンドアロンなど) は、何も消えず、選ぶ前と同じ音
+        const auto stereo = play (2, split, 0.5f, 0.5f, three);
+        bool unchanged = true;
+        for (int c = 0; c < 2; ++c) for (int i = 0; i < n; ++i) unchanged &= stereo.getSample (c, i) == whole.getSample (c, i);
+        RN64Processor p;
+        auto layout = p.getBusesLayout();
+        for (int i = 1; i < layout.outputBuses.size(); ++i) layout.outputBuses.getReference (i) = juce::AudioChannelSet::disabled();
+        ok &= report ("nothing is lost without the outputs", unchanged && p.setBusesLayout (layout) && p.getTotalNumOutputChannels() == 2);
+
+        RN64Processor q, r;
+        juce::MemoryBlock st;
+        juce::String note;
+        const auto f = juce::File::createTempFile (".rn64kit");
+        p.setPadOut (5, 3);
+        p.setPadOut (60, 8);
+        p.getStateInformation (st);
+        q.setStateInformation (st.getData(), (int) st.getSize());
+        const bool kept = p.saveKit (f).isEmpty() && r.loadKit (f, note).isEmpty() && r.padOut (5) == 3 && r.padOut (60) == 8 && r.padOut (0) == 0;
+        f.deleteFile();
+        r.loadFactoryKit();
+        ok &= report ("outputs are kept in kits and projects", kept && q.padOut (5) == 3 && q.padOut (60) == 8 && r.padOut (5) == 0);
+    }
+
     // ハイハットのペダル: CC4 で閉じると余韻が縮む。演奏の操作なので、保存しない
     {
         auto tail = [&] (int cc, int pad)
@@ -439,7 +503,7 @@ int main (int argc, char** argv)
             int n = 0;
             for (auto& [c, tip] : tips())
             {
-                if (! c->isVisible() || ! (tip.startsWith ("Material") || tip.startsWith ("React") || tip.startsWith ("D06") || tip.startsWith ("Choke") || tip.startsWith ("Gate Type") || tip.startsWith ("Repeat\n") || tip.startsWith ("Hat Pedal")) || dynamic_cast<juce::Label*> (c) != nullptr) continue;
+                if (! c->isVisible() || ! (tip.startsWith ("Material") || tip.startsWith ("React") || tip.startsWith ("D06") || tip.startsWith ("Choke") || tip.startsWith ("Gate Type") || tip.startsWith ("Repeat\n") || tip.startsWith ("Hat Pedal") || tip.startsWith ("Out\n")) || dynamic_cast<juce::Label*> (c) != nullptr) continue;
                 window->displayTip (ed->localPointToGlobal (ed->getLocalArea (c, c->getLocalBounds()).getCentre()), tip);
                 snap (file.getSiblingFile (juce::String ("tip_") + (id == Lang::Id::ja ? "ja" : "en") + juce::String (++n) + ".png"));
             }

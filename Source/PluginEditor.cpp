@@ -296,6 +296,8 @@ void RN64Editor::applyLanguage()
     set (mapLabel, noteTip);
     set (choke, tr ("Choke\n止め合いの番号。同じ番号のパッドは、叩くと互いの音を止める（閉じたハイハットが、開いたハイハットを止めるように）。横にドラッグして変える",
                     "Choke\nChoke group. Hitting a pad stops the others with the same number, as a closed hi-hat stops an open one. Drag sideways to change"));
+    set (out, tr ("Out\nこのパッドの音の出口。Out 1〜8 を選ぶと、DAW の別のトラックで加工できる。部屋とゲートリバーブの響きは Main から出る。DAW が出口を使っていないときや、スタンドアロンでは、全部 Main から出る。横にドラッグして変える",
+                  "Out\nWhere this pad's sound comes out. Out 1 to 8 can go to separate DAW tracks for their own effects. Room and gated reverb stay on Main. If the DAW does not use an output, or in the standalone app, everything comes from Main. Drag sideways to change"));
     set (repeatButton, tr ("Repeat\n選んでいるパッドを、テンポに合わせて繰り返し叩く。音を作るときの補助で、キットにも DAW のプロジェクトにも保存しない。画面を閉じると止まり、書き出しでは鳴らない",
                            "Repeat\nKeeps hitting the selected pad in time while you shape its sound. Not saved with kits or the DAW project. Stops when you close this window, and stays silent in offline renders"));
     set (repeatRate, tr ("Repeat Rate\n叩く間隔（T = 3 連）。DAW の再生中は、曲の拍の位置に合わせる",
@@ -352,7 +354,7 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
         addAndMakeVisible (b);
     }
     // 選んでいるパッドの MIDI ノートと、止め合いの番号。横にドラッグするか、ダブルクリックで数を打つ
-    for (auto* sl : { &note, &choke, &tempo })
+    for (auto* sl : { &note, &choke, &out, &tempo })
     {
         sl->setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
         sl->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
@@ -363,9 +365,13 @@ RN64Editor::RN64Editor (RN64Processor& p) : AudioProcessorEditor (p), proc (p)
     note.textFromValueFunction = [] (double v) { return "Note " + juce::String ((int) v) + " (" + juce::MidiMessage::getMidiNoteName ((int) v, true, true, 3) + ")"; };
     choke.setRange (0, RN64Processor::kChokeGroups, 1);
     choke.textFromValueFunction = [] (double v) { return v < 1 ? juce::String ("Choke off") : "Choke " + juce::String ((int) v); };
-    auto firstNumber = [] (const juce::String& t) { return (double) t.trimCharactersAtStart ("NoteChk ").getIntValue(); };
+    auto firstNumber = [] (const juce::String& t) { return (double) t.trimCharactersAtStart ("NoteChkOuMain ").getIntValue(); };
     note.valueFromTextFunction = firstNumber;
     choke.valueFromTextFunction = firstNumber;
+    out.setRange (0, RN64Processor::kOuts, 1);
+    out.textFromValueFunction = [] (double v) { return v < 1 ? juce::String ("Main Out") : "Out " + juce::String ((int) v); };
+    out.valueFromTextFunction = firstNumber;
+    out.onValueChange = [this] { proc.setPadOut (selected, (int) out.getValue()); };
     note.onValueChange = [this] { proc.setPadNote (selected, (int) note.getValue()); };
     choke.onValueChange = [this] { proc.setPadChoke (selected, (int) choke.getValue()); };
     // 音作りの補助。切ってから始まり、画面を閉じると止まる
@@ -468,9 +474,11 @@ void RN64Editor::refreshMapping()
     if (selected < 0) return;
     note.setValue (proc.padNote (selected), juce::dontSendNotification);
     choke.setValue (proc.padChoke (selected), juce::dontSendNotification);
+    out.setValue (proc.padOut (selected), juce::dontSendNotification);
     // 表示の文字は、値が同じでも選び直したパッドのものに合わせる
     note.updateText();
     choke.updateText();
+    out.updateText();
 }
 
 // 面を替えると、同じ位置のパッドを選ぶ
@@ -641,11 +649,12 @@ void RN64Editor::resized()
     for (int i = 0; i < 16; ++i)
         place (padKnobs[(size_t) i], { kPanelX + 8 + (i % 4) * kKnobW, kHead + 6 + (i / 4) * 98, kKnobW, kKnobH });
     for (int i = 16; i < (int) kPadKnobs; ++i) place (padKnobs[(size_t) i], { kPanelX + 8 + 4 * kKnobW, kHead + 6 + (i - 16) * 98, kKnobW, kKnobH });
-    // 一番下の段: MIDI ノートと止め合い
-    juce::Rectangle<int> row (kPanelX + 8, kHead + 6 + 4 * 98 + 2, 4 * kKnobW, 22);
+    // 一番下の段: MIDI ノートと止め合い、出口
+    juce::Rectangle<int> row (kPanelX + 8, kHead + 6 + 4 * 98 + 2, 5 * kKnobW, 22);
     mapLabel.setBounds (row.removeFromLeft (56));
     note.setBounds (row.removeFromLeft (150).reduced (3, 0));
     choke.setBounds (row.removeFromLeft (130).reduced (3, 0));
+    out.setBounds (row.withTrimmedLeft (3).withTrimmedRight (5));
     const int half = kSideW / 2;
     place (global[0], { kSideX, kHead, kSideW, 122 });
     place (global[1], { kSideX, kHead + 126, half, 88 });

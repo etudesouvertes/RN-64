@@ -109,7 +109,10 @@ static std::array<juce::String, RN64Processor::kPads> factoryNames()
 }
 
 RN64Processor::RN64Processor()
-    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor ([] {
+          auto buses = BusesProperties().withOutput ("Main", juce::AudioChannelSet::stereo(), true);
+          for (int i = 1; i <= kOuts; ++i) buses.addBus (false, "Out " + juce::String (i), juce::AudioChannelSet::stereo(), true);
+          return buses; }()),
       apvts (*this, nullptr, "RN64", makeLayout())
 {
     kit = kFactoryName;
@@ -133,6 +136,9 @@ RN64Processor::RN64Processor()
 
 bool RN64Processor::isBusesLayoutSupported (const BusesLayout& l) const
 {
+    // 個別出力は、DAW が使わなければ切ってよい
+    for (int i = 1; i < l.outputBuses.size(); ++i)
+        if (! l.outputBuses[i].isDisabled() && l.outputBuses[i] != juce::AudioChannelSet::stereo()) return false;
     return l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
 }
 
@@ -151,6 +157,7 @@ void RN64Processor::pushParams()
         for (size_t i = 0; i < kPadKnobs; ++i) pp.*padParamDefs()[i].field = raw[(size_t) p][i]->load();
         if (rawMute[(size_t) p]->load() > 0.5f) pp.level = 0;
         engine.setPad (p, pp);
+        engine.setOut (p, padOut (p));
     }
 }
 
@@ -184,7 +191,19 @@ void RN64Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     auto* L = buffer.getWritePointer (0);
     auto* R = buffer.getWritePointer (1);
     int pos = 0;
-    auto renderTo = [&] (int at) { engine.render (L + pos, R + pos, at - pos); pos = at; };
+    // 使える個別出力。DAW が切っている出口や、スタンドアロンのようにない出口の分は、Main から出る
+    std::array<rn64::Engine::Out, kOuts> extra {};
+    for (int i = 0; i < kOuts; ++i)
+        if (const auto* bus = getBus (false, i + 1); bus != nullptr && bus->isEnabled())
+            if (const int ch = getChannelIndexInProcessBlockBuffer (false, i + 1, 0); ch + 1 < buffer.getNumChannels())
+                extra[(size_t) i] = { buffer.getWritePointer (ch), buffer.getWritePointer (ch + 1) };
+    auto renderTo = [&] (int at)
+    {
+        auto from = extra;
+        for (auto& o : from) if (o[0] != nullptr) { o[0] += pos; o[1] += pos; }
+        engine.render (L + pos, R + pos, at - pos, from);
+        pos = at;
+    };
 
     // 音作りの補助。書き出し (実時間でない処理) では鳴らさない
     double bpm = 0, songBeat = -std::numeric_limits<double>::infinity();
@@ -248,6 +267,7 @@ void RN64Processor::getStateInformation (juce::MemoryBlock& dest)
         {
             state.setProperty (juce::Identifier (padParamId (p, "note")), padNote (p), nullptr);
             state.setProperty (juce::Identifier (padParamId (p, "choke")), padChoke (p), nullptr);
+            state.setProperty (juce::Identifier (padParamId (p, "out")), padOut (p), nullptr);
         }
     }
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
@@ -278,6 +298,7 @@ void RN64Processor::setStateInformation (const void* data, int size)
         const auto& f = rn64::factoryKit()[(size_t) p];
         setPadNote (p, state.getProperty (juce::Identifier (padParamId (p, "note")), f.note));
         setPadChoke (p, state.getProperty (juce::Identifier (padParamId (p, "choke")), f.choke));
+        setPadOut (p, state.getProperty (juce::Identifier (padParamId (p, "out")), 0));
     }
     setNames (KitFile::cleanName (state.getProperty ("kitName").toString(), kFactoryName), n);
 }
@@ -294,6 +315,7 @@ void RN64Processor::setNames (const juce::String& kitName, const std::array<juce
 
 void RN64Processor::setPadNote (int pad, int note) { notes[(size_t) pad] = juce::jlimit (0, 127, note); ++nameVersion; }
 void RN64Processor::setPadChoke (int pad, int group) { chokes[(size_t) pad] = juce::jlimit (0, kChokeGroups, group); ++nameVersion; }
+void RN64Processor::setPadOut (int pad, int out) { outs[(size_t) pad] = juce::jlimit (0, kOuts, out); ++nameVersion; }
 
 void RN64Processor::setFactoryMapping()
 {
@@ -301,6 +323,7 @@ void RN64Processor::setFactoryMapping()
     {
         setPadNote (p, rn64::factoryKit()[(size_t) p].note);
         setPadChoke (p, rn64::factoryKit()[(size_t) p].choke);
+        setPadOut (p, 0);
     }
 }
 
@@ -330,6 +353,7 @@ juce::String RN64Processor::saveKit (const juce::File& file)
         o->setProperty ("name", padName (p));
         o->setProperty ("note", padNote (p));
         o->setProperty ("choke", padChoke (p));
+        o->setProperty ("out", padOut (p));
         o->setProperty ("mute", padParam (p, "mute")->getValue() > 0.5f);
         auto* v = new juce::DynamicObject();
         for (auto& d : padParamDefs()) v->setProperty (d.id, KitFile::toVar (*padParam (p, d.id)));
@@ -363,7 +387,7 @@ juce::String RN64Processor::loadKit (const juce::File& file, juce::String& notic
         values.add (prm, globals.getProperty (id, {}), globals.isObject() && addedLater (id) ? 0.0f : prm->getDefaultValue());
     }
     auto n = factoryNames();
-    std::array<int, kPads> note {}, choke {};
+    std::array<int, kPads> note {}, choke {}, out {};
     auto whole = [] (const juce::var& v, int fallback) { return v.isInt() ? (int) v : fallback; };
     for (int p = 0; p < kPads; ++p)
     {
@@ -372,6 +396,7 @@ juce::String RN64Processor::loadKit (const juce::File& file, juce::String& notic
         n[(size_t) p] = KitFile::cleanName (pad.getProperty ("name", {}).toString(), n[(size_t) p]);
         note[(size_t) p] = whole (pad.getProperty ("note", {}), rn64::factoryKit()[(size_t) p].note);
         choke[(size_t) p] = whole (pad.getProperty ("choke", {}), rn64::factoryKit()[(size_t) p].choke);
+        out[(size_t) p] = whole (pad.getProperty ("out", {}), 0);
         values.add (padParam (p, "mute"), pad.getProperty ("mute", {}), 0.0f);
         for (auto& d : padParamDefs())
         {
@@ -381,7 +406,7 @@ juce::String RN64Processor::loadKit (const juce::File& file, juce::String& notic
     }
     keepForUndo();
     values.apply();
-    for (int p = 0; p < kPads; ++p) { setPadNote (p, note[(size_t) p]); setPadChoke (p, choke[(size_t) p]); }
+    for (int p = 0; p < kPads; ++p) { setPadNote (p, note[(size_t) p]); setPadChoke (p, choke[(size_t) p]); setPadOut (p, out[(size_t) p]); }
     setNames (KitFile::cleanName (file.getFileNameWithoutExtension(), "Untitled"), n);
     updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
     notice = values.notice (root);

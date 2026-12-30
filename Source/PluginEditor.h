@@ -82,7 +82,7 @@ private:
     std::array<juce::TextButton, rn64::kBanks> bankButtons;
     std::array<float, rn64::kBanks> bankGlow {};
     int bank = 0;
-    juce::Slider note { juce::Slider::LinearBar, juce::Slider::TextBoxLeft }, choke { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
+    juce::Slider note { juce::Slider::LinearBar, juce::Slider::TextBoxLeft }, choke { juce::Slider::LinearBar, juce::Slider::TextBoxLeft }, out { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
     // 音作りの補助: 選んでいるパッドを、テンポに合わせて繰り返し叩く (保存しない)
     juce::TextButton repeatButton { "Repeat" };
     juce::ComboBox repeatRate;

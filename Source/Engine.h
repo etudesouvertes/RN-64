@@ -726,14 +726,21 @@ public:
 
     void choke (int p) { if (p >= 0 && p < size()) pads[(size_t) p].choke(); }
 
+    // 個別出力。パッドの音を、0 = いつもの出口、1〜kOuts = 別の出口へ出す。部屋とゲートリバーブの響きは、いつもの出口に集める
+    static constexpr int kOuts = 8;
+    using Out = std::array<float*, 2>;  // 左と右。nullptr なら、その出口はないので、いつもの出口へ出す
+    void setOut (int p, int out) { outs[(size_t) p] = (std::uint8_t) std::clamp (out, 0, kOuts); }
+
     // 左右へ足し込む
-    void render (float* L, float* R, int n)
+    void render (float* L, float* R, int n) { render (L, R, n, {}); }
+    void render (float* L, float* R, int n, const std::array<Out, kOuts>& extra)
     {
+        for (size_t p = 0; p < pads.size(); ++p) route[p] = outs[p] > 0 && extra[outs[p] - 1u][0] != nullptr ? outs[p] : std::uint8_t {};
         for (int at = 0; at < n; at += Rooms::kBlock)
         {
             const int m = std::min (n - at, Rooms::kBlock);
             float sendL[Rooms::kBlock] {}, sendR[Rooms::kBlock] {}, gateL[Rooms::kBlock] {}, gateR[Rooms::kBlock] {};
-            renderPads (L + at, R + at, sendL, sendR, gateL, gateR, m);
+            renderPads (L + at, R + at, sendL, sendR, gateL, gateR, m, extra, at);
             rooms.process (sendL, sendR, L + at, R + at, m);
             gate.process (gateL, gateR, L + at, R + at, m);
         }
@@ -747,7 +754,7 @@ public:
 
 private:
     // パッドの音を L・R に足し込み、部屋へ送る分を sendL・sendR に、ゲートリバーブへ送る分を gateL・gateR に足し込む
-    void renderPads (float* L, float* R, float* sendL, float* sendR, float* gateL, float* gateR, int n)
+    void renderPads (float* L, float* R, float* sendL, float* sendR, float* gateL, float* gateR, int n, const std::array<Out, kOuts>& extra, int at)
     {
         for (int i = 0; i < n; ++i)
         {
@@ -814,8 +821,16 @@ private:
                     gr += z * pd.gainR;
                 }
                 if (pd.params().cut > 0) y *= pd.bodyGain();
-                l += y * pd.gainL;
-                r += y * pd.gainR;
+                if (const auto o = route[p]; o == 0)
+                {
+                    l += y * pd.gainL;
+                    r += y * pd.gainR;
+                }
+                else
+                {
+                    extra[o - 1u][0][at + i] += y * pd.gainL * kOut;
+                    extra[o - 1u][1][at + i] += y * pd.gainR * kOut;
+                }
                 sl += y * pd.gainL * pd.params().room;
                 sr += y * pd.gainR * pd.params().room;
             }
@@ -979,6 +994,7 @@ private:
     static constexpr double kMaxRate = 10;  // Coupling 100% で、重さ 1 のパッドどうしがやり取りする速さ (1/秒)
     static constexpr float kOut = 0.02f;
     std::vector<Pad> pads;
+    std::array<std::uint8_t, kMaxPads> outs {}, route {};  // 選んだ出口と、実際に出す出口
     std::vector<Vec> con, conLink;  // 結合の係数 (バスごとに a, b)。面の中と、面どうし
     std::array<Mat, kBanks> mBank {}, mCross {};
     Mat mLink {};
