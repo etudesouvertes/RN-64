@@ -1,6 +1,7 @@
 // 紹介動画の書き出し: 台本どおりに本物の RN-64 を鳴らし、各パッドの揺れを使って画面を描く。tools/make_promo.py から使う。
 // 奏者は 2 人まで (hit の手の番号 0〜2 が 1 人目、3〜5 が 2 人目)。
-// 使い方: PromoRender <台本> audio <出力フォルダー>          audio.f32 (48 kHz、ステレオ) と motion.f32 (コマごとの 64 パッドの揺れ)
+// パッドの番号が 64 以上の台本では、RN-64 を 2 台使う (64〜127 が 2 台目。2 台の間は共鳴しない)。
+// 使い方: PromoRender <台本> audio <出力フォルダー> [台]     audio.f32 (48 kHz、ステレオ) と motion.f32 (コマごとの 64 パッドの揺れ)。2 台目は audio2.f32 と motion2.f32
 //         PromoRender <台本> state <出力フォルダー>          state.bin (始めの音色) と moves.txt (その後のつまみの動き。値は 0〜1)。demo/make_duet.py から使う
 //         PromoRender <台本> frames <出力フォルダー> <始め> <終わり> [間隔]   コマ (1920×1080 BGR) を標準出力へ
 // 画面は 2 種類: cam = 64 パッドの輪とドラムセットの立体図、ui = 本物のプラグイン画面に寄ったもの
@@ -18,7 +19,7 @@
 
 namespace {
 constexpr double SR = 48000, FPS = 60;
-constexpr int W = 1920, H = 1080, B = 64, N = 64;
+constexpr int W = 1920, H = 1080, B = 64, UNIT = 64, N = 2 * UNIT;  // UNIT: 1 台のパッドの数、N: 2 台分
 constexpr float PI = 3.14159265f;
 
 struct V { float x = 0, y = 0, z = 0; };
@@ -42,7 +43,7 @@ struct Script
 {
     std::vector<Hit> hits; std::vector<Ramp> ramps; std::vector<Shot> shots; std::vector<Morph> morphs; std::vector<std::pair<double, int>> styles, rooms;
     std::vector<Foot> feet; std::vector<Morph> bare; std::vector<std::pair<int, int>> loads, chokes; std::array<std::array<Place, N>, 3> place; double end = 0;
-    std::array<std::array<Seat, 2>, 3> seat {}; std::array<bool, N> cool {}; int players = 1; float ring = 2.15f;
+    std::array<std::array<Seat, 2>, 3> seat {}; std::array<bool, N> cool {}; int players = 1, pads = UNIT; float ring = 2.15f;
 };
 
 Script read (const char* path)
@@ -68,17 +69,28 @@ Script read (const char* path)
         else if (c == "place") { int k = (int) t, p; i >> p; auto& q = s.place[(size_t) k][(size_t) p]; q.on = true; i >> q.c.x >> q.c.y >> q.c.z >> q.r >> q.n.x >> q.n.y >> q.n.z >> q.kind >> q.depth; q.n = unit (q.n); }
         else { std::fprintf (stderr, "? %s\n", line.c_str()); std::exit (1); }
     }
+    for (auto& h : s.hits) if (h.pad >= UNIT) s.pads = N;
     return s;
 }
 
 struct Params
 {
-    RN64Processor& p; Script& s; std::map<juce::String, float> now;
-    Params (RN64Processor& pr, Script& sc) : p (pr), s (sc)
+    RN64Processor& p; Script& s; std::vector<Ramp> ramps; std::map<juce::String, float> now;
+    Params (RN64Processor& pr, Script& sc, int unit = 0) : p (pr), s (sc)
     {
-        for (auto [a, b] : s.loads) p.loadFactoryPad (a, b);
-        for (auto [a, g] : s.chokes) p.setPadChoke (a, g);
-        for (auto& r : s.ramps)
+        for (auto [a, b] : s.loads) if (a / UNIT == unit) p.loadFactoryPad (a % UNIT, b);
+        for (auto [a, g] : s.chokes) if (a / UNIT == unit) p.setPadChoke (a % UNIT, g);
+        for (auto r : s.ramps)  // p65_ 〜 p128_ は 2 台目のパッド、「1:」「2:」で始まる全体のつまみは片方の台だけ
+        {
+            if (r.id[0] == 'p' && juce::CharacterFunctions::isDigit (r.id[1]))
+            {
+                const int pad = r.id.substring (1).getIntValue() - 1; if (pad / UNIT != unit) continue;
+                r.id = "p" + juce::String (pad % UNIT + 1).paddedLeft ('0', 2) + r.id.fromFirstOccurrenceOf ("_", true, false);
+            }
+            else if (r.id[1] == ':') { if (r.id[0] != '1' + unit) continue; r.id = r.id.substring (2); }
+            ramps.push_back (r);
+        }
+        for (auto& r : ramps)
         {
             auto* q = p.apvts.getParameter (r.id);
             if (q == nullptr) { std::fprintf (stderr, "no parameter %s\n", r.id.toRawUTF8()); std::exit (1); }
@@ -90,7 +102,7 @@ struct Params
     }
     void at (double t)
     {
-        for (auto& r : s.ramps)
+        for (auto& r : ramps)
         {
             if (t < r.t0) continue;
             const float v = t >= r.t1 ? r.to : r.from + (r.to - r.from) * ease ((t - r.t0) / (r.t1 - r.t0));
@@ -104,13 +116,13 @@ struct Params
     std::map<juce::String, float> pending;
 };
 
-int audio (Script& s, const juce::File& dir)
+int audio (Script& s, const juce::File& dir, int unit)
 {
     RN64Processor p; p.setPlayConfigDetails (0, 2, SR, B);
-    Params prm (p, s); prm.at (0);
+    Params prm (p, s, unit); prm.at (0); const juce::String tail = (unit ? "2.f32" : ".f32");
     p.prepareToPlay (SR, B);
-    auto* fa = std::fopen (dir.getChildFile ("audio.f32").getFullPathName().toRawUTF8(), "wb");
-    auto* fm = std::fopen (dir.getChildFile ("motion.f32").getFullPathName().toRawUTF8(), "wb");
+    auto* fa = std::fopen (dir.getChildFile ("audio" + tail).getFullPathName().toRawUTF8(), "wb");
+    auto* fm = std::fopen (dir.getChildFile ("motion" + tail).getFullPathName().toRawUTF8(), "wb");
     juce::AudioBuffer<float> b (2, B);
     const auto total = (juce::int64) (s.end * SR);
     size_t k = 0; int frame = 0;
@@ -119,11 +131,11 @@ int audio (Script& s, const juce::File& dir)
         prm.at (at / SR);
         juce::MidiBuffer m;
         for (; k < s.hits.size() && s.hits[k].t * SR < (double) (at + B); ++k)
-            m.addEvent (juce::MidiMessage::noteOn (10, p.padNote (s.hits[k].pad), s.hits[k].vel), std::max (0, (int) (s.hits[k].t * SR - (double) at)));
+            if (s.hits[k].pad / UNIT == unit) m.addEvent (juce::MidiMessage::noteOn (10, p.padNote (s.hits[k].pad % UNIT), s.hits[k].vel), std::max (0, (int) (s.hits[k].t * SR - (double) at)));
         p.processBlock (b, m);
         float o[2 * B]; for (int i = 0; i < B; ++i) { o[2 * i] = b.getSample (0, i); o[2 * i + 1] = b.getSample (1, i); }
         std::fwrite (o, 4, 2 * B, fa);
-        while (frame / FPS <= (double) (at + B) / SR) { float g[N]; for (int i = 0; i < N; ++i) g[i] = p.motion[(size_t) i].load(); std::fwrite (g, 4, N, fm); ++frame; }
+        while (frame / FPS <= (double) (at + B) / SR) { float g[UNIT]; for (int i = 0; i < UNIT; ++i) g[i] = p.motion[(size_t) i].load(); std::fwrite (g, 4, UNIT, fm); ++frame; }
     }
     std::fclose (fa); std::fclose (fm);
     return 0;
@@ -137,7 +149,7 @@ int state (Script& s, const juce::File& dir)
     juce::MemoryBlock m; p.getStateInformation (m);
     if (! dir.getChildFile ("state.bin").replaceWithData (m.getData(), m.getSize())) return 1;
     juce::String out;
-    for (auto& r : s.ramps)
+    for (auto& r : prm.ramps)
         if (r.t0 > start) out << p.apvts.getParameter (r.id)->getParameterIndex() << " " << r.id << " " << juce::String (r.t0, 5) << " " << juce::String (r.t1, 5) << " " << juce::String (r.from, 6) << " " << juce::String (r.to, 6) << "\n";
     return dir.getChildFile ("moves.txt").replaceWithText (out) ? 0 : 1;
 }
@@ -255,17 +267,17 @@ struct Scene
     std::array<float, 3> project (V p) const { p = p - eye; const float d = std::max (0.05f, dot (p, fwd)); return { W * 0.5f + focal * dot (p, right) / d, H * 0.5f - focal * dot (p, up) / d, d }; }
     void line3 (V a, V b, V k, float w) { if (dot (a - eye, fwd) < 0.1f || dot (b - eye, fwd) < 0.1f) return; auto p = project (a), q = project (b); cv.line (p[0], p[1], q[0], q[1], k, w); }
 
-    V home (int i) const { const float a = 2 * PI * ((float) i + 0.5f) / N; return { s.ring * std::sin (a), 0.65f + s.ring * std::cos (a), 0 }; }
+    V home (int i) const { const float a = 2 * PI * ((float) i + 0.5f) / (float) s.pads; return { s.ring * std::sin (a), 0.65f + s.ring * std::cos (a), 0 }; }
     Place at (int kit, int i) const { auto p = s.place[(size_t) kit][(size_t) i]; if (! p.on) { p = {}; p.c = home (i); p.r *= s.ring / 2.15f; } return p; }
     void layout (double t)
     {
-        for (int i = 0; i < N; ++i)
+        for (int i = 0; i < s.pads; ++i)
         {
             int kit = 0; Place p = at (0, i);
             // 始まり: 輪の中から最初のキットが立ち上がる
             const auto blend = [&] (const Place& a, const Place& b, double t0, double t1)
             {
-                const double late = 0.45 * (i * 37 % 64) / 64.0, k = ((t - t0) / (t1 - t0) - late) / 0.55;
+                const double late = 0.45 * (i * 37 % s.pads) / (double) s.pads, k = ((t - t0) / (t1 - t0) - late) / 0.55;
                 const float e = ease (k); if (e <= 0) return a; if (e >= 1) return b;
                 Place q = e < 0.5f ? a : b; q.c = mix (a.c, b.c, e); q.c.z += 0.35f * std::sin (PI * e) * (a.on == b.on ? 0.3f : 1.0f); q.n = unit (mix (a.n, b.n, e)); q.r = a.r + (b.r - a.r) * e; q.depth = a.depth + (b.depth - a.depth) * e; q.on = a.on || b.on; return q;
             };
@@ -284,7 +296,7 @@ struct Scene
             kit = m.kit;
         }
     }
-    float level (int frame, int pad) const { const size_t q = (size_t) std::clamp (frame, 0, (int) (motion.size() / N) - 1) * N + (size_t) pad; return motion[q] / 6.0f; }
+    float level (int frame, int pad) const { const size_t n = (size_t) s.pads, q = (size_t) std::clamp (frame, 0, (int) (motion.size() / n) - 1) * n + (size_t) pad; return motion[q] / 6.0f; }
 
     void draw (double t, int frame, const std::array<float, 12>& c, double k)
     {
@@ -309,10 +321,10 @@ struct Scene
         for (auto& h : s.hits) { if (h.t > t) break; last[(size_t) h.pad] = h.t; vel[(size_t) h.pad] = h.vel; }
 
         std::array<int, N> order; for (int i = 0; i < N; ++i) order[(size_t) i] = i;
-        std::array<float, N> far; for (int i = 0; i < N; ++i) far[(size_t) i] = dot (now[(size_t) i].c - eye, fwd) + (now[(size_t) i].c.z < 0.05f ? 9.0f : 0.0f);
-        std::sort (order.begin(), order.end(), [&] (int a, int b) { return far[(size_t) a] > far[(size_t) b]; });
+        std::array<float, N> far; for (int i = 0; i < s.pads; ++i) far[(size_t) i] = dot (now[(size_t) i].c - eye, fwd) + (now[(size_t) i].c.z < 0.05f ? 9.0f : 0.0f);
+        std::sort (order.begin(), order.begin() + s.pads, [&] (int a, int b) { return far[(size_t) a] > far[(size_t) b]; });
         links (t, frame, last, vel);
-        for (int i : order) body (i, t, frame, last[(size_t) i], vel[(size_t) i]);
+        for (int j = 0; j < s.pads; ++j) { const int i = order[(size_t) j]; body (i, t, frame, last[(size_t) i], vel[(size_t) i]); }
         sticks (t);
         cv.bloom();
     }
@@ -320,10 +332,10 @@ struct Scene
     // 叩いたパッドから、実際に揺らされたパッドへの線。明るさは、相手の今の揺れの大きさ
     void links (double t, int frame, const std::array<double, N>& last, const std::array<float, N>& vel)
     {
-        for (int a = 0; a < N; ++a)
+        for (int a = 0; a < s.pads; ++a)
         {
             const double dt = t - last[(size_t) a]; if (dt < 0 || dt > 0.6) continue;
-            for (int b = 0; b < N; ++b)
+            for (int b = a / UNIT * UNIT; b < a / UNIT * UNIT + UNIT; ++b)  // 共鳴するのは同じ台の中だけ
             {
                 if (a == b || t - last[(size_t) b] < 0.35) continue;
                 const float g = 1 + std::log10 (std::max (1e-6f, level (frame, b))) / 3; if (g < 0.12f) continue;
@@ -422,9 +434,14 @@ struct Scene
 
 int frames (Script& s, const juce::File& dir, int from, int to, int step)
 {
-    juce::MemoryBlock mb; dir.getChildFile ("motion.f32").loadFileAsData (mb);
-    std::vector<float> motion (mb.getSize() / 4); std::memcpy (motion.data(), mb.getData(), motion.size() * 4);
-    RN64Processor p; p.setPlayConfigDetails (0, 2, SR, B); Params prm (p, s);
+    const int units = s.pads / UNIT; std::vector<float> motion;
+    for (int u = 0; u < units; ++u)
+    {
+        juce::MemoryBlock mb; dir.getChildFile (u ? "motion2.f32" : "motion.f32").loadFileAsData (mb);
+        const size_t rows = mb.getSize() / 4 / UNIT; motion.resize (rows * (size_t) s.pads); const auto* from1 = static_cast<const float*> (mb.getData());
+        for (size_t i = 0; i < rows; ++i) std::memcpy (&motion[i * (size_t) s.pads + (size_t) (u * UNIT)], from1 + i * UNIT, UNIT * 4);
+    }
+    RN64Processor p, p2; p.setPlayConfigDetails (0, 2, SR, B); Params prm (p, s), prm2 (p2, s, 1);
     std::unique_ptr<RN64Editor> ed;
     _setmode (_fileno (stdout), _O_BINARY);
     auto cv = std::make_unique<Canvas>(); auto scene = std::make_unique<Scene> (Scene { s, motion, *cv, {}, {}, {}, {}, {}, 1, {}, {}, {} });
@@ -433,10 +450,10 @@ int frames (Script& s, const juce::File& dir, int from, int to, int step)
     {
         const double t = f / FPS; size_t k = 0; while (k + 1 < s.shots.size() && s.shots[k + 1].t <= t + 1e-6) ++k;
         const auto& shot = s.shots[k]; const double t1 = k + 1 < s.shots.size() ? s.shots[k + 1].t : s.end, x = std::clamp ((t - shot.t) / std::max (0.1, t1 - shot.t), 0.0, 1.0);
-        prm.at (t);
-        for (int i = 0; i < N; ++i)
+        prm.at (t); if (units > 1) prm2.at (t);
+        for (int i = 0; i < s.pads; ++i)
         {
-            const auto q = soundColour (p, i); auto& v = scene->tone[(size_t) i];
+            const auto q = soundColour (i < UNIT ? p : p2, i % UNIT); auto& v = scene->tone[(size_t) i];
             if (s.players > 1) v = s.cool[(size_t) i] ? Scene::kCool : Scene::kGlowC;
             else v = q == kPaper ? V { 0.95f, 0.90f, 0.80f } : q == kYellow ? V { 1.0f, 0.62f, 0.06f } : q == kViolet ? V { 0.50f, 0.34f, 1.0f } : q == kPink ? V { 1.0f, 0.36f, 0.62f } : V { 1.0f, 0.22f, 0.12f };
         }
@@ -444,7 +461,7 @@ int frames (Script& s, const juce::File& dir, int from, int to, int step)
         if (shot.ui)
         {
             if (! ed) ed.reset (new RN64Editor (p));
-            for (int i = 0; i < N; ++i) p.motion[(size_t) i] = motion[(size_t) std::min (f, (int) (motion.size() / N) - 1) * N + (size_t) i];
+            for (int i = 0; i < UNIT; ++i) p.motion[(size_t) i] = motion[(size_t) std::min (f, (int) (motion.size() / (size_t) s.pads) - 1) * (size_t) s.pads + (size_t) i];
             const bool knobs = shot.view == "knobs", all = shot.view == "all"; if (ed->selected != shot.pad) { ed->showBank (shot.pad / 16); ed->selectPad (shot.pad); }
             ed->timerCallback();
             // 見出しの行 (名前のある所) は写さない。pads = パッドとつまみの左 3 列、knobs = つまみの面と右の列、all = pads から引いて全体
@@ -472,7 +489,7 @@ int main (int argc, char** argv)
     if (argc < 4) return 2;
     juce::ScopedJuceInitialiser_GUI gui;
     auto s = read (argv[1]); const auto dir = juce::File::getCurrentWorkingDirectory().getChildFile (argv[3]);
-    if (std::string (argv[2]) == "audio") return audio (s, dir);
+    if (std::string (argv[2]) == "audio") return audio (s, dir, argc > 4 ? std::atoi (argv[4]) - 1 : 0);
     if (std::string (argv[2]) == "state") return state (s, dir);
     return argc < 6 ? 2 : frames (s, dir, std::atoi (argv[4]), std::atoi (argv[5]), argc > 6 ? std::atoi (argv[6]) : 1);
 }

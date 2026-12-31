@@ -7,7 +7,7 @@ NOTE = dict(k=A, x=A+1, s=A+2, r=A+4, t4=A+5, h=A+6, t3=A+7, p=A+8, t2=A+9, o=A+
             K=52, t0=53, w=68, z=72, Z=73, C=74, b=75, g=76, G=77, q=84, Q=85, M=87, **{f'u{i}': 87 + i for i in range(1, 9)})
 FEET = {'k', 'K', 'p'}
 VEL = {'!': .97, '': .74, ',': .5, ';': .27}
-TOKEN = re.compile(r'([*%]?)([a-zA-Z]\d?)([!,;]?)(=?)$')
+TOKEN = re.compile(r'([*%]?)([a-zA-Z]\d{0,2})([!,;]?)(=?)$')
 
 class Solo:
     note, feet, players = NOTE, FEET, ''
