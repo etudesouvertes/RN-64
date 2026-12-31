@@ -5,7 +5,7 @@
 
 ## 公開の前に決めること
 
-- [ ] 版の番号（`CMakeLists.txt` の `project(RN64 VERSION ...)`）。README の「試作の段階」と「今できること」の版も合わせる
+- [x] 版の番号：1.0.0（`CMakeLists.txt` の `project(RN64 VERSION ...)`。README の版も合わせてある）
 - [ ] リポジトリを公開する。非公開のままだと、About・README・インストーラーの GitHub へのリンクが開けず、AGPLv3 のソースの公開も満たせない
 - [ ] 公開する前に、リポジトリの履歴と `demo` に、個人の名前やパスが入っていないか確かめる
 - [ ] インストーラーの AppId（`Packaging\RN-64.iss`）と PLUGIN_CODE は、公開した後は変えない
