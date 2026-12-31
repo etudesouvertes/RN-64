@@ -1,6 +1,7 @@
 # RN-64 の紹介動画を作る: promo_solo.py の演奏を台本にし、RN64PromoRender で本物の音と画面を書き出し、ffmpeg で MP4 にまとめる。
 # duet は、2 人の奏者のデュオ (promo_duet.py)。
-# 使い方: python tools/make_promo.py short|long|duet <出力フォルダー> [--audio | --stills <秒ごと>] [--jobs N]
+# bozzio は、調律した巨大なキットの独奏 (promo_bozzio.py)。
+# 使い方: python tools/make_promo.py short|long|duet|bozzio <出力フォルダー> [--audio | --stills <秒ごと>] [--jobs N]
 import argparse, os, shutil, subprocess, sys, wave
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -34,6 +35,7 @@ def hands(s):
         out = []
         for w in s.players: out += one_player(s, [e for e in s.ev if e[1][0] == w], s.timeline[w], w, 3 * s.players.index(w))
         return sorted(out, key=lambda q: q[0][0])
+    if hasattr(s, 'kits'): return sorted(one_player(s, s.ev, s.timeline, '', 0), key=lambda q: q[0][0])
     return sorted(one_player(s, s.ev, [(-1, KITS[0]), (s.marks[1], KITS[1]), (s.marks[2], KITS[2])], '', 0), key=lambda q: q[0][0])
 
 def one_player(s, ev, kits, who, shift):
@@ -62,8 +64,9 @@ def one_player(s, ev, kits, who, shift):
     return out
 
 def write_script(s, path):
-    kits = s.kits if s.players else KITS
+    kits = getattr(s, 'kits', KITS)
     rows = [f'place {k} {s.note[n] - 36} {x} {y} {z} {r} {a[0]:g} {a[1]:g} {a[2]:g} {kind} {d}' for k, kit in enumerate(kits) for n, (x, y, z, r, a, kind, d) in kit.items()]
+    if not s.players and hasattr(s, 'ring'): rows.append(f'ring {s.ring}')
     if s.players:
         rows += ['ring 3.4'] + [f'seat {k} {i} {q[w][0]} {q[w][1]} {q[w][2]}' for k, q in enumerate(s.seats) for i, w in enumerate(s.players)] + [f'cool {p}' for p in range(32, 64)]
     rows += [c if c.startswith('choke') else '{} {:.5f} {}'.format(c.split(' ', 1)[0], max(0, t), c.split(' ', 1)[1]) for t, c in sorted(s.cmd, key=lambda q: q[0])]
@@ -92,15 +95,16 @@ def loudness(x):  # ITU-R BS.1770 (48 kHz)
     p2 = p[L > -70]; r = -.691 + 10 * np.log10(p2.mean()) - 10; return -.691 + 10 * np.log10(p[(L > -70) & (L > r)].mean())
 
 def main():
-    a = argparse.ArgumentParser(); a.add_argument('which', choices=['short', 'long', 'duet']); a.add_argument('out'); a.add_argument('--audio', action='store_true'); a.add_argument('--stills', type=float); a.add_argument('--jobs', type=int, default=12); a = a.parse_args()
+    a = argparse.ArgumentParser(); a.add_argument('which', choices=['short', 'long', 'duet', 'bozzio']); a.add_argument('out'); a.add_argument('--audio', action='store_true'); a.add_argument('--stills', type=float); a.add_argument('--jobs', type=int, default=12); a = a.parse_args()
     work = os.path.join(a.out, a.which + '_work'); os.makedirs(work, exist_ok=True); script = os.path.join(work, 'script.txt')
     wav = os.path.join(work, 'audio.wav'); before = open(script, encoding='utf-8').read() if os.path.exists(script) and os.path.exists(wav) else None
     if a.which == 'duet': from promo_duet import duet
-    s = duet() if a.which == 'duet' else solo(a.which == 'long'); write_script(s, script); print('%s: %.1f s, parts from %s' % (a.which, s.end, ['%.1f' % m for m in s.marks]))
+    if a.which == 'bozzio': from promo_bozzio import bozzio
+    s = duet() if a.which == 'duet' else bozzio() if a.which == 'bozzio' else solo(a.which == 'long'); write_script(s, script); print('%s: %.1f s, parts from %s' % (a.which, s.end, ['%.1f' % m for m in s.marks]))
     heard = lambda text: text and [q for q in text.split('\n') if q.split(' ')[0] in ('on', 'ramp', 'load', 'choke', 'pedal', 'end')]
     if heard(before) != heard(open(script, encoding='utf-8').read()):  # 音に関わる行が前と同じなら、音は作り直さない
         subprocess.run([EXE, script, 'audio', work], check=True, creationflags=LOW)
-        y = master(np.fromfile(os.path.join(work, 'audio.f32'), '<f4').reshape(-1, 2).astype(float), s, -19.0 if a.which == 'duet' else -17.0)  # 2 台分の強打を抑えすぎないよう、デュオは低めにする
+        y = master(np.fromfile(os.path.join(work, 'audio.f32'), '<f4').reshape(-1, 2).astype(float), s, -19.0 if a.which in ('duet', 'bozzio') else -17.0)  # 2 台分の強打を抑えすぎないよう、デュオは低めにする
         q = (np.clip(y, -1, 1) * 8388607).round().astype('<i4').reshape(-1, 1).view('u1').reshape(-1, 4)[:, :3]
         with wave.open(wav, 'wb') as f: f.setnchannels(2); f.setsampwidth(3); f.setframerate(SR); f.writeframes(q.tobytes())
     if a.audio: return
