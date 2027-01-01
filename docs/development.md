@@ -169,6 +169,8 @@ cmake --build build --config Release --target RN64_VST3 RN64_Standalone RN64Engi
 `cmake` が見つからないときは、「Developer PowerShell for VS 2026」から実行します。音源の検査だけなら、`-DRN64_BUILD_PLUGIN=OFF` を付けると JUCE なしで数秒で組めます。
 
 ## テスト
+`powershell -ExecutionPolicy Bypass -File scripts\test.ps1` で、下の 3 つをビルドして同時に走らせます（結果は `build/test-logs`）。`scripts\validate.ps1` は、ビルドした VST3 を pluginval（強さ 10、順番を変えて 3 回）で検査します。`build/tools/pluginval/validator.exe` があれば、Steinberg の VST3 validator も走らせます。
+
 - `build/Release/RN64EngineTest.exe [出力フォルダー]`：無作為のキットを乱打して、演奏中に膨らまないことと、手を止めたあと減ることを確かめます（半分は、つまみの上限の 80 倍の結合で）。共鳴の量、結合による音程のずれ、処理速度も測ります。
 - `build/Release/RN64PluginTest.exe [出力フォルダー]`：MIDI の時刻、画面からの打撃、状態の保存、値の文字入力。
 - `build/Release/RN64RealtimeTest.exe`：演奏中（`processBlock` の中）にメモリを確保・解放しないこと。`--load` を付けると、代わりにバッファーの大きさごとの負荷を測ります（約 35 秒）。
@@ -184,6 +186,7 @@ cmake --build build --config Release --target RN64_VST3 RN64_Standalone RN64Engi
 同じ PC で続けて測った値（1 コアに対する割合、バッファー 128）：ドラムのリズムは 48 kHz で 23 → 20 %、96 kHz で 55 → 45 %。キットを続けて切り替えたときの最大は 48 kHz で 57 → 33 %、96 kHz で 125 → 74 %。PC の状態で 1.6 倍ほど変わるので、比べるときは前の版と続けて測る。
 
 ## 配布物とマニュアル
+- 公開する配布物は GitHub で作る（[リリース前の確認](release-checklist.md)）。手元で作るときは次のスクリプトを使う。
 - `scripts\package.ps1`：ビルドし、マニュアルと部品のライセンスを作り、`dist` にインストーラーと zip をまとめる（DF-8 と同じ形）。Python・pandoc・Inno Setup 6 が必要。
 - マニュアルの本文は `docs/manual/manual.ja.md` と `manual.en.md`。`python tools/build_manual.py` で、言語ごとに 1 つの HTML を `build/manual` へ作る。
 - 図と、つまみ・パッドの一覧は、本物の画面と音源から作る。画面やつまみを変えたら、`RN64ManualShots` をビルドして `RN64ManualShots docs/manual` で作り直す。
