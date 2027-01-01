@@ -131,6 +131,7 @@ private:
     std::array<std::atomic<float>, kPads> uiStrike {};
     RepeatClock repeat;
     double fs = 48000;
+    int sinceMotion = 0;  // motion を測ってからのサンプル数
     juce::SmoothedValue<float> outGain { 1.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RN64Processor)

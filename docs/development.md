@@ -163,7 +163,7 @@ JUCE 9.0.6 は `external/JUCE` のサブモジュールです。
 ```powershell
 git submodule update --init
 cmake -S . -B build -G "Visual Studio 18 2026" -A x64
-cmake --build build --config Release --target RN64_VST3 RN64_Standalone RN64EngineTest RN64PluginTest
+cmake --build build --config Release --target RN64_VST3 RN64_Standalone RN64EngineTest RN64PluginTest RN64RealtimeTest
 ```
 
 `cmake` が見つからないときは、「Developer PowerShell for VS 2026」から実行します。音源の検査だけなら、`-DRN64_BUILD_PLUGIN=OFF` を付けると JUCE なしで数秒で組めます。
@@ -171,6 +171,17 @@ cmake --build build --config Release --target RN64_VST3 RN64_Standalone RN64Engi
 ## テスト
 - `build/Release/RN64EngineTest.exe [出力フォルダー]`：無作為のキットを乱打して、演奏中に膨らまないことと、手を止めたあと減ることを確かめます（半分は、つまみの上限の 80 倍の結合で）。共鳴の量、結合による音程のずれ、処理速度も測ります。
 - `build/Release/RN64PluginTest.exe [出力フォルダー]`：MIDI の時刻、画面からの打撃、状態の保存、値の文字入力。
+- `build/Release/RN64RealtimeTest.exe`：演奏中（`processBlock` の中）にメモリを確保・解放しないこと。`--load` を付けると、代わりにバッファーの大きさごとの負荷を測ります（約 35 秒）。
+
+### 負荷を減らした所（2027-01-02）
+どれも計算の順番と回数だけを変えたもので、音は変わりません（44.1・48・96 kHz の 15 通りの演奏、約 1,236 万個の値で、前の版との差は 0）。
+- モードの計算を `prepare` で済ませる（前は、最初のブロックでまとめて計算していた）。
+- 1 サンプルの後半（`finish`）のすぐあとに、次のサンプルの前半（`advance`）を済ませる。Shimmer の和も `finish` の中で作る。
+- キットを替えた直後は、モードの周波数と減衰を 4 個ずつ計算し、打点の sin・cos は使い回す。音量や送り量だけを動かしたときは、モードを計算し直さない。
+- 画面用の揺れの大きさは、約 5 ミリ秒ごとに測る。
+- モードの値を種類ごとの配列ではなく 8 個ずつ隣どうしに置く並べ方は、試したら遅くなったので入れていない。
+
+同じ PC で続けて測った値（1 コアに対する割合、バッファー 128）：ドラムのリズムは 48 kHz で 23 → 20 %、96 kHz で 55 → 45 %。キットを続けて切り替えたときの最大は 48 kHz で 57 → 33 %、96 kHz で 125 → 74 %。PC の状態で 1.6 倍ほど変わるので、比べるときは前の版と続けて測る。
 
 ## 配布物とマニュアル
 - `scripts\package.ps1`：ビルドし、マニュアルと部品のライセンスを作り、`dist` にインストーラーと zip をまとめる（DF-8 と同じ形）。Python・pandoc・Inno Setup 6 が必要。

@@ -93,6 +93,17 @@ if(MSVC)
 endif()
 add_test(NAME plugin COMMAND RN64PluginTest)
 
+# 音のスレッドで安心して動くかどうかの検査（メモリの確保・解放。--load で負荷を測る）
+add_executable(RN64RealtimeTest tests/RealtimeTest.cpp tests/AllocationWatch.cpp)
+target_include_directories(RN64RealtimeTest PRIVATE Source $<TARGET_PROPERTY:RN64,INCLUDE_DIRECTORIES>)
+target_compile_definitions(RN64RealtimeTest PRIVATE $<TARGET_PROPERTY:RN64,COMPILE_DEFINITIONS>)
+target_link_libraries(RN64RealtimeTest PRIVATE RN64)
+if(MSVC)
+    target_compile_options(RN64RealtimeTest PRIVATE /utf-8 /arch:AVX2 /Zi)
+    target_link_options(RN64RealtimeTest PRIVATE /DEBUG /OPT:REF /OPT:ICF)  # 見つけた場所を関数の名前で出すため
+endif()
+add_test(NAME realtime COMMAND RN64RealtimeTest)
+
 # 紹介動画の書き出し (本物の音源と画面を台本どおりに動かす)。tools/make_promo.py から使う
 add_executable(RN64PromoRender EXCLUDE_FROM_ALL tools/PromoRender.cpp)
 target_include_directories(RN64PromoRender PRIVATE Source $<TARGET_PROPERTY:RN64,INCLUDE_DIRECTORIES>)

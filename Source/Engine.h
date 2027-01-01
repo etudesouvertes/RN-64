@@ -82,12 +82,13 @@ struct ModeTables
 
     static const ModeTables& get() { static const ModeTables t; return t; }
 
-    float drum (int i, double r, double theta) const
+    float drum (int i, double r, double theta) const { return drumAt (i, r, std::cos (drumM[i] * theta)); }
+    float drumAt (int i, double r, double turn) const
     {
         const double x = std::clamp (r, 0.0, 1.0) * (kR - 1);
         const int k = std::min ((int) x, kR - 2);
         const float a = (float) (x - k);
-        return (drumShape[i][k] * (1 - a) + drumShape[i][k + 1] * a) * (float) std::cos (drumM[i] * theta);
+        return (drumShape[i][k] * (1 - a) + drumShape[i][k + 1] * a) * (float) turn;
     }
     float high (int i, double r) const
     {
@@ -96,15 +97,16 @@ struct ModeTables
         const float a = (float) (x - k);
         return highShape[i][k] * (1 - a) + highShape[i][k + 1] * a;
     }
-    // 高い響きの、打点の角度による強さ (角度 0 で 1)
-    float highTurn (int i, double angle) const { return (float) std::cos (highM[i] * angle); }
+    std::array<int, kHigh> highM {};
+    // 打点での値に使う cos・sin の引数の倍数 (drumM・highM、plateMx・plateMy) の上限。同じ倍数のモードが多いので、打点ごとに 1 度だけ計算して使い回す
+    static constexpr int kTurns = 144, kWaves = 60;
+    std::array<int, kModes> plateReach {};  // 0〜i 番の板のモードで、いちばん大きい倍数
     float plate (int i, double x, double y) const
     {
         return 2.0f * (float) (std::sin (plateMx[i] * kPi * x) * std::sin (plateMy[i] * kPi * y));
     }
 
 private:
-    double highM[kHigh] {};
     ModeTables()
     {
         struct Mode { double z; int m, n; };
@@ -149,6 +151,7 @@ private:
             plateLog[i] = std::log (p[i].z / p[0].z);
             plateMx[i] = p[i].m;
             plateMy[i] = p[i].n;
+            plateReach[i] = std::max ({ i > 0 ? plateReach[i - 1] : 0, p[i].m, p[i].n });
         }
         for (int i = 0; i < kModes; ++i)
         {
@@ -201,6 +204,26 @@ inline float hsum (__m256 x)
     return _mm_cvtss_f32 (_mm_add_ss (b, _mm_shuffle_ps (b, b, 1)));
 }
 
+// 4 個ずつの exp と sin。キットを替えた直後は、1 ミリ秒に何万回も要るので。誤差は double の最後の桁くらいで、float に直すと std:: と同じになる
+inline __m256d exp4 (__m256d x)  // |x| < 700
+{
+    const __m256d n = _mm256_round_pd (_mm256_mul_pd (x, _mm256_set1_pd (1.4426950408889634)), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    const __m256d t = _mm256_fnmadd_pd (n, _mm256_set1_pd (1.90821492927058770002e-10), _mm256_fnmadd_pd (n, _mm256_set1_pd (6.93147180369123816490e-01), x));
+    __m256d y = _mm256_set1_pd (1.0 / 6227020800.0);
+    for (const double c : { 1 / 479001600.0, 1 / 39916800.0, 1 / 3628800.0, 1 / 362880.0, 1 / 40320.0, 1 / 5040.0, 1 / 720.0, 1 / 120.0, 1 / 24.0, 1 / 6.0, 0.5, 1.0, 1.0 })
+        y = _mm256_fmadd_pd (y, t, _mm256_set1_pd (c));
+    const __m256i power = _mm256_slli_epi64 (_mm256_add_epi64 (_mm256_cvtepi32_epi64 (_mm256_cvtpd_epi32 (n)), _mm256_set1_epi64x (1023)), 52);
+    return _mm256_mul_pd (y, _mm256_castsi256_pd (power));
+}
+inline __m256d sin4 (__m256d x)  // 0 <= x < 1.2
+{
+    const __m256d z = _mm256_mul_pd (x, x);
+    __m256d y = _mm256_set1_pd (1 / 51090942171709440000.0);
+    for (const double c : { -1 / 121645100408832000.0, 1 / 355687428096000.0, -1 / 1307674368000.0, 1 / 6227020800.0, -1 / 39916800.0, 1 / 362880.0, -1 / 5040.0, 1 / 120.0, -1 / 6.0 })
+        y = _mm256_fmadd_pd (y, z, _mm256_set1_pd (c));
+    return _mm256_fmadd_pd (_mm256_mul_pd (x, z), y, x);
+}
+
 class Pad
 {
 public:
@@ -208,6 +231,7 @@ public:
     float u = 0;       // 結合点の速度の、サンプルの前と後の平均 (結合の力を入れる前)
     double mob = 0;    // 結合点に力 1 を加えたときの、その平均の増え方
     bool awake = false;
+    bool advanced = false;  // 次のサンプルの advance を、もう済ませてある
 
     void prepare (double sampleRate)
     {
@@ -220,6 +244,7 @@ public:
         hpCoef = (float) std::exp (-2.0 * kPi * 1800.0 / fs);
         lpCoef = 1.0f - (float) std::exp (-2.0 * kPi * std::min (9000.0, 0.4 * fs) / fs);
         dirty = true;
+        shaped = false;
         handRng = handSeed;
         shiftX = shiftY = 0;
         reset();
@@ -231,6 +256,7 @@ public:
         std::fill (std::begin (v), std::end (v), 0.0f);
         std::fill (std::begin (airQ), std::end (airQ), 0.0f);
         std::fill (std::begin (airV), std::end (airV), 0.0f);
+        aheadOk = false;
         u = clashEnv = clashHp = clashPrev = bendEnv = wireEnv = hpState = hpPrev = lpState = 0;
         pulsePos = pulseLen = tipPos = tipLen = 0;
         queued = nextHit = clock = 0;
@@ -244,6 +270,7 @@ public:
         chokeMul = 1;
     }
 
+    static void warmUp() { ModeTables::get(); MixerSeeds::get(); }  // 表は、音のスレッドで初めて使う前に作っておく
     void setSeed (std::uint32_t s) { rng = s; handSeed = handRng = s * 2654435761u + 1; }
     void setTarget (const PadParams& p) { target = p; }
     const PadParams& params() const { return now; }
@@ -276,23 +303,40 @@ public:
     // 形・周波数・減衰を now から決める
     void updateModes()
     {
-        const auto& t = ModeTables::get();
         const float m = std::clamp (now.material, 0.0f, 1.0f);
-        const double s = 1.0 / std::sqrt ((double) now.mass);
         // これより上のモードは鳴らさない。Bend で ω が b 倍になったときも dt ω = 2 b sin(π f / fs) ≤ 1.78 (< 2) に収める。
         // 周波数を b で割るだけでは足りない (sin は直線ではないので、b が 1.6 を超えると 2 を超えて発散した)
         const double top = fs / kPi * std::asin (0.89 / std::pow (2.0, std::max (0.0f, now.bend) / 12.0));
+        // 音量や送り量だけを動かしたときは、モードは前のまま使える
+        const std::array<float, 8> shape { now.tune, now.material, now.decay, now.tone, now.position, now.mass, now.bend, now.density };
+        if (! shaped || shape != shapedFor) shapeModes (m, top);
+        shapedFor = shape;
+        shaped = true;
+        aheadOk = false;
+        if (now.shimmer > 0 || now.pedal > 0) updateMixer();
+        if (now.tube > 0) updateTube (m, top);
+        const double a = (now.pan + 1) * 0.25 * kPi;
+        gainL = now.level * (float) (std::cos (a) * std::sqrt (2.0));
+        gainR = now.level * (float) (std::sin (a) * std::sqrt (2.0));
+    }
+
+    void shapeModes (float m, double top)
+    {
+        const auto& t = ModeTables::get();
+        const double s = 1.0 / std::sqrt ((double) now.mass);
         const double loss = 6.0 * std::pow (0.004, (double) now.tone);
-        placeStrike();
         const double count = kMinModes * std::pow ((double) kModes / kMinModes, (double) now.density);
         const int used = std::min (kModes, ((int) std::ceil (count) + 7) / 8 * 8);
+        placeStrike (used);
         for (int i = used; i < modes; ++i) silence (i);
         modes = used;
         const double logTune = std::log ((double) now.tune);
         mob = 0;
+        Tuned tuned;
+        tuneModes (tuned, t.drumLog.data(), t.plateLog.data(), modes, m, logTune, loss, top);
         for (int i = 0; i < modes; ++i)
         {
-            const double lf = logTune + (1 - m) * t.drumLog[i] + m * t.plateLog[i], f = std::exp (lf);
+            const double f = tuned.freq[i];
             const double fade = std::min (1.0, (count - i) / 8 + 1);  // Density を動かしたとき、端のモードをなめらかに出し入れする
             if (f > top || fade <= 0)  // 周波数は低い順に並んでいるので、ここから先は鳴らさない
             {
@@ -300,12 +344,10 @@ public:
                 modes = std::max (8, (i + 7) / 8 * 8);
                 break;
             }
-            const double om = 2.0 * fs * std::sin (kPi * f / fs);  // 半陰的オイラーで、ちょうど f で鳴る値
-            const double sig = 6.9078 / now.decay * (1.0 + loss * std::exp (1.5 * (lf - 6.907755)));
-            const float dinv = (float) (1.0 / (1.0 + sig * dt));
-            omega2[i] = (float) (om * om);
+            const float dinv = (float) tuned.inverse[i];
+            omega2[i] = (float) tuned.omega2[i];
             c2[i] = omega2[i] * dt * dinv;
-            c1[i] = (float) ((1.0 - sig * dt) / (1.0 + sig * dt));
+            c1[i] = (float) tuned.keep[i];
             auto mix = [&] (float drum, float plate) { return (float) (s * fade * ((1 - m) * drum + m * plate)); };
             hitScale[i] = s * fade;
             hitLoss[i] = dinv;
@@ -319,11 +361,6 @@ public:
             mob += 0.5 * (double) phcRaw[i] * phc[i] * dt;
         }
         updateHigh (m, top, logTune, loss, s);
-        if (now.shimmer > 0 || now.pedal > 0) updateMixer();
-        if (now.tube > 0) updateTube (m, top);
-        const double a = (now.pan + 1) * 0.25 * kPi;
-        gainL = now.level * (float) (std::cos (a) * std::sqrt (2.0));
-        gainR = now.level * (float) (std::sin (a) * std::sqrt (2.0));
     }
 
     // hold: 打ってから、Gate Cut が余韻を切るまでのサンプル数
@@ -379,7 +416,7 @@ public:
             shiftY = human * kHumanPlace * scatter();
             harder = human * kHumanHard * scatter();
             velocity *= std::exp (human * kHumanLevel * scatter());
-            placeStrike();
+            placeStrike (modes);
             for (int i = 0; i < modes; ++i) if (omega2[i] > 0) phs[i] = hitShape (i);
             for (int i = kModes; i < kModes + high; ++i) if (omega2[i] > 0) phs[i] = hitShape (i);
         }
@@ -420,26 +457,21 @@ public:
         }
         const float b = 1.0f + bendRange * bendEnv;
         bendEnv *= bendDecay;
-        if (mixing > 0) shimmer (b * b);
-        if (now.tube > 0) driveTube (b * b, slow * dt);
-        const __m256 b2 = _mm256_set1_ps (b * b), fs8 = _mm256_set1_ps (F * dt), ck = _mm256_set1_ps (chokeMul * pedalMul * dampMul);
-        __m256 au = _mm256_setzero_ps();
-        for (int i = 0; i < modes; i += 8)
+        const float b2 = b * b, damp = chokeMul * pedalMul * dampMul, Fdt = F * dt;
+        std::array<__m256, 4> turns;
+        bool mix = mixing > 0 && shimmer (b2, turns);
+        if (now.tube > 0)
         {
-            const __m256 v0 = _mm256_load_ps (v + i);
-            __m256 x = _mm256_mul_ps (_mm256_mul_ps (v0, ck), _mm256_load_ps (c1 + i));
-            x = _mm256_fnmadd_ps (_mm256_mul_ps (_mm256_load_ps (c2 + i), b2), _mm256_load_ps (q + i), x);
-            x = _mm256_fmadd_ps (_mm256_load_ps (phs + i), fs8, x);
-            _mm256_store_ps (v + i, x);
-            au = _mm256_fmadd_ps (_mm256_load_ps (phcRaw + i), _mm256_add_ps (x, v0), au);
+            if (mix) blend (turns);
+            mix = false;
+            driveTube (b2, slow * dt);
         }
-        u = 0.5f * hsum (au);
-        for (int i = kModes; highAwake && i < kModes + high; i += 8)
-        {
-            __m256 x = _mm256_mul_ps (_mm256_mul_ps (_mm256_load_ps (v + i), ck), _mm256_load_ps (c1 + i));
-            x = _mm256_fnmadd_ps (_mm256_mul_ps (_mm256_load_ps (c2 + i), b2), _mm256_load_ps (q + i), x);
-            _mm256_store_ps (v + i, _mm256_fmadd_ps (_mm256_load_ps (phs + i), fs8, x));
-        }
+        // 叩いていない間は力の項を、音程の上がりも押さえる手もない間はその掛け算を省く (1 を掛ける・0 を足すだけなので、結果は同じ)
+        const bool still = b2 == 1 && damp == 1;
+        if (mix) { if (F != 0) still ? step<true, true, true> (b2, damp, Fdt, turns) : step<true, true, false> (b2, damp, Fdt, turns);
+                   else        still ? step<true, false, true> (b2, damp, Fdt, turns) : step<true, false, false> (b2, damp, Fdt, turns); }
+        else     { if (F != 0) still ? step<false, true, true> (b2, damp, Fdt, turns) : step<false, true, false> (b2, damp, Fdt, turns);
+                   else        still ? step<false, false, true> (b2, damp, Fdt, turns) : step<false, false, false> (b2, damp, Fdt, turns); }
     }
 
     // 1 サンプルの後半: 結合の力 Fc を足して変位を進める。戻り値は収音点の速度
@@ -447,12 +479,33 @@ public:
     {
         const __m256 fc8 = _mm256_set1_ps (Fc * dt), d = _mm256_set1_ps (dt);
         __m256 ay = _mm256_setzero_ps();
-        for (int i = 0; i < modes; i += 8)
+        if (mixing > 0)
         {
-            const __m256 x = _mm256_fmadd_ps (_mm256_load_ps (phc + i), fc8, _mm256_load_ps (v + i));
-            _mm256_store_ps (v + i, x);
-            _mm256_store_ps (q + i, _mm256_fmadd_ps (d, x, _mm256_load_ps (q + i)));
-            ay = _mm256_fmadd_ps (_mm256_load_ps (php + i), x, ay);
+            // Shimmer の、次のサンプルの前半で要る和も、q と v が手元にあるうちに作っておく
+            const float b = 1.0f + bendRange * bendEnv;
+            Sums sums;
+            const __m256 h = _mm256_set1_ps (0.5f * dt * (b * b));
+            for (int i = 0; i < modes; i += 8)
+            {
+                const __m256 x = _mm256_fmadd_ps (_mm256_load_ps (phc + i), fc8, _mm256_load_ps (v + i));
+                const __m256 y = _mm256_fmadd_ps (d, x, _mm256_load_ps (q + i));
+                _mm256_store_ps (v + i, x);
+                _mm256_store_ps (q + i, y);
+                ay = _mm256_fmadd_ps (_mm256_load_ps (php + i), x, ay);
+                addSums (sums, i, h, y, x);
+            }
+            keep (sums, b * b);
+        }
+        else
+        {
+            aheadOk = false;
+            for (int i = 0; i < modes; i += 8)
+            {
+                const __m256 x = _mm256_fmadd_ps (_mm256_load_ps (phc + i), fc8, _mm256_load_ps (v + i));
+                _mm256_store_ps (v + i, x);
+                _mm256_store_ps (q + i, _mm256_fmadd_ps (d, x, _mm256_load_ps (q + i)));
+                ay = _mm256_fmadd_ps (_mm256_load_ps (php + i), x, ay);
+            }
         }
         for (int i = kModes; highAwake && i < kModes + high; i += 8)
         {
@@ -484,11 +537,11 @@ public:
     void sleepIfQuiet()
     {
         if (pulsePos < pulseLen || nextHit < queued) return;
+        const float floor = 1e-5f / now.mass;
         float e = 0;
         if (highAwake)
         {
-            float h = 0;
-            for (int i = kModes; i < kModes + high; ++i) h = std::max (h, std::abs (v[i]) + std::abs (q[i]) * std::sqrt (omega2[i]));
+            const float h = loudest (kModes, high, floor);
             e = h;
             if (h * now.mass < 1e-5f && tipPos >= tipLen)  // 高い響きは先に消えるので、先に休ませる。起こすのは打撃だけ
             {
@@ -497,7 +550,9 @@ public:
                 highAwake = false;
             }
         }
-        for (int i = 0; i < modes; ++i) e = std::max (e, std::abs (v[i]) + std::abs (q[i]) * std::sqrt (omega2[i]));
+        if (e * now.mass >= 1e-5f) return;
+        e = std::max (e, loudest (0, modes, floor));
+        if (e * now.mass >= 1e-5f) return;
         if (now.tube > 0) for (int k = 0; k < kAir; ++k) e = std::max (e, std::abs (airV[k]) + std::abs (airQ[k]) * std::sqrt (airOmega2[k]));
         if (e * now.mass < 1e-5f && wireEnv < 1e-6f && puffShort + puffTail + puffEnv < 1e-5f) reset();
     }
@@ -505,6 +560,7 @@ public:
     // 運動と弾性のエネルギー (試験用)。半陰的オイラーで厳密に保たれる形で測る
     double energy() const
     {
+        if (! awake) return 0;
         double e = 0;
         auto add = [&] (int i) { const double o = omega2[i], w = v[i] - 0.5 * dt * o * q[i]; e += 0.5 * (w * w + o * (1 - 0.25 * dt * dt * o) * q[i] * q[i]); };
         for (int i = 0; i < modes; ++i) add (i);
@@ -536,6 +592,8 @@ public:
     float gainL = 1, gainR = 1;
 
 private:
+    static constexpr int kMix = 5;
+
     // 予約した打を、時刻が来たら鳴らす
     void tick()
     {
@@ -584,7 +642,7 @@ private:
     }
 
     // 打点を、面の上の位置に直す。揺らぎの分だけ、縦横にずらす。太鼓は半径と角度、板は縦と横
-    void placeStrike()
+    void placeStrike (int used)
     {
         const double x = now.position + shiftX, y = shiftY;
         hitR = 0.92 * std::min (1.0, std::sqrt (x * x + y * y));
@@ -592,6 +650,15 @@ private:
         const double px = std::clamp ((double) now.position + shiftX, 0.0, 1.0), py = std::clamp ((double) now.position + shiftY, 0.0, 1.0);
         plateX = 0.5 - 0.42 * px;
         plateY = 0.5 - 0.37 * py;
+        const auto& t = ModeTables::get();
+        if (now.material < 1 && hitAngle != 0)
+            for (int k = 0; k < ModeTables::kTurns; ++k) turn[k] = std::cos (k * hitAngle);
+        if (now.material > 0)
+            for (int k = t.plateReach[(size_t) std::max (used, kMinModes + kHigh) - 1]; k > 0; --k)
+            {
+                waveX[k] = std::sin (k * kPi * plateX);
+                waveY[k] = std::sin (k * kPi * plateY);
+            }
     }
     // 打点に加えた力が、モード i をどれだけ動かすか。外から入れる力の分け方だけなので、変えても鳴っている響きや安定性には影響しない
     float hitShape (int i) const
@@ -600,8 +667,9 @@ private:
         const float m = std::clamp (now.material, 0.0f, 1.0f);
         const bool upper = i >= kModes;
         const int k = upper ? i - kModes : i;
-        const float drum = m >= 1 ? 0.0f : upper ? t.high (k, hitR) * (hitAngle == 0 ? 1.0f : t.highTurn (k, hitAngle)) : t.drum (k, hitR, hitAngle);
-        const float plate = m > 0 ? t.plate (upper ? kMinModes + k : k, plateX, plateY) : 0.0f;
+        const float drum = m >= 1 ? 0.0f : upper ? t.high (k, hitR) * (hitAngle == 0 ? 1.0f : (float) turn[t.highM[k]]) : t.drumAt (k, hitR, hitAngle == 0 ? 1.0 : turn[t.drumM[k]]);
+        const int j = upper ? kMinModes + k : k;
+        const float plate = m > 0 ? 2.0f * (float) (waveX[t.plateMx[j]] * waveY[t.plateMy[j]]) : 0.0f;
         return (float) (hitScale[i] * ((1 - m) * drum + m * plate)) * hitLoss[i];
     }
     float scatter()  // 平均 0、標準偏差 1 の正規分布に近い乱数。雑音の乱数とは分ける
@@ -616,11 +684,36 @@ private:
         omega2[i] = c1[i] = c2[i] = phs[i] = php[i] = q[i] = v[i] = 0;
         if (i >= kModes) return;
         phc[i] = phcRaw[i] = 0;
-        for (auto& x : mixer) x[i] = 0;
+        for (auto& x : mixer) { if (x[i] != 0) mixedFor = -1; x[i] = 0; }
     }
 
     // 皮の高い響きを足す度合い。木や金属に近づくか、Density を上げると、なめらかに消える
     static float skin (const PadParams& p) { return std::clamp ((0.35f - p.material) / 0.15f, 0.0f, 1.0f) * std::clamp (1 - 4 * p.density, 0.0f, 1.0f); }
+
+    // モードの周波数と、そこから決まる係数。ω は、半陰的オイラーでちょうど f で鳴る値、σ は減衰
+    struct Tuned { alignas (32) double freq[kModes], omega2[kModes], inverse[kModes], keep[kModes], push[kModes]; };  // f、ω²、1 / (1 + σ dt)、(1 - σ dt) / (1 + σ dt)、ω² dt / (1 + σ dt)
+    // 低い順に並んでいるので、top を超えたらやめる。count は 4 の倍数
+    void tuneModes (Tuned& out, const double* drumLog, const double* plateLog, int count, float m, double logTune, double loss, double top) const
+    {
+        auto all = [] (double x) { return _mm256_set1_pd (x); };
+        const __m256d skinPart = all (1 - m), platePart = all (m), one = all (1), step = all (dt);
+        for (int i = 0; i < count; i += 4)
+        {
+            const __m256d lf = _mm256_add_pd (_mm256_add_pd (all (logTune), _mm256_mul_pd (skinPart, _mm256_loadu_pd (drumLog + i))),
+                                              _mm256_mul_pd (platePart, _mm256_loadu_pd (plateLog + i)));
+            const __m256d f = exp4 (lf);
+            _mm256_store_pd (out.freq + i, f);
+            if (out.freq[i] > top) break;
+            const __m256d om = _mm256_mul_pd (all (2.0 * fs), sin4 (_mm256_div_pd (_mm256_mul_pd (all (kPi), f), all (fs)))), om2 = _mm256_mul_pd (om, om);
+            const __m256d steep = exp4 (_mm256_mul_pd (all (1.5), _mm256_sub_pd (lf, all (6.907755))));
+            const __m256d lost = _mm256_mul_pd (_mm256_mul_pd (all (6.9078 / now.decay), _mm256_add_pd (one, _mm256_mul_pd (all (loss), steep))), step);
+            const __m256d below = _mm256_add_pd (one, lost);
+            _mm256_store_pd (out.omega2 + i, om2);
+            _mm256_store_pd (out.inverse + i, _mm256_div_pd (one, below));
+            _mm256_store_pd (out.keep + i, _mm256_div_pd (_mm256_sub_pd (one, lost), below));
+            _mm256_store_pd (out.push + i, _mm256_div_pd (_mm256_mul_pd (om2, step), below));
+        }
+    }
 
     // 64 個のモードは最低音の 7 倍までしか届かず、太鼓だけがこもって聞こえたので、その上を補う。ほかのパッドとの結合には加えない
     void updateHigh (float m, double top, double logTune, double loss, double s)
@@ -629,18 +722,18 @@ private:
         const float amount = skin (now);
         const int was = high;
         high = 0;
+        Tuned tuned;
+        if (amount > 0) tuneModes (tuned, t.highLog.data(), t.plateLog.data() + kMinModes, kHigh, m, logTune, loss, top);
         if (amount > 0)
             for (int j = 0; j < kHigh; ++j)
             {
                 const int i = kModes + j;
-                const double lf = logTune + (1 - m) * t.highLog[j] + m * t.plateLog[kMinModes + j], f = std::exp (lf);
-                if (f > top) break;
-                const double om = 2.0 * fs * std::sin (kPi * f / fs), sig = 6.9078 / now.decay * (1.0 + loss * std::exp (1.5 * (lf - 6.907755)));
-                omega2[i] = (float) (om * om);
-                c1[i] = (float) ((1.0 - sig * dt) / (1.0 + sig * dt));
-                c2[i] = (float) (om * om * dt / (1.0 + sig * dt));
+                if (tuned.freq[j] > top) break;
+                omega2[i] = (float) tuned.omega2[j];
+                c1[i] = (float) tuned.keep[j];
+                c2[i] = (float) tuned.push[j];
                 hitScale[i] = s;
-                hitLoss[i] = (float) (1.0 / (1.0 + sig * dt));
+                hitLoss[i] = (float) tuned.inverse[j];
                 phs[i] = hitShape (i);
                 // 縁を叩くと高い響きが出すぎたので、縁ほど控えめにする
                 php[i] = (float) (s * now.mass * amount * ((1 - m) * t.highPick[j] * kHighLevel * (1 - 0.6 * now.position) + m * t.pickPlate[kMinModes + j]));
@@ -712,58 +805,139 @@ private:
         // 鳴るモードが少ないと、直交する向きを作れない (丸め誤差で直交が崩れ、エネルギーが増えて発散した)。そのときは混ぜない
         int active = 0;
         for (int i = 0; i < modes; ++i) active += omega2[i] > 0;
+        if (active == mixedFor && modes == mixedModes) return;  // 鳴るモードの数だけで決まる (鳴るモードは、いつも前から詰まっている)
+        mixedFor = active;
+        mixedModes = modes;
         if (active < 16) { for (auto& x : mixer) std::fill (std::begin (x), std::end (x), 0.0f); return; }
-        std::uint32_t r = 2463534242u;
+        const auto& seeds = MixerSeeds::get().x;
+        auto dot = [this] (const float* x, const float* y)
+        {
+            __m256d sum = _mm256_setzero_pd();
+            for (int i = 0; i < modes; i += 4) sum = _mm256_fmadd_pd (_mm256_cvtps_pd (_mm_load_ps (x + i)), _mm256_cvtps_pd (_mm_load_ps (y + i)), sum);
+            const __m128d half = _mm_add_pd (_mm256_castpd256_pd128 (sum), _mm256_extractf128_pd (sum, 1));
+            return _mm_cvtsd_f64 (_mm_add_sd (half, _mm_unpackhi_pd (half, half)));
+        };
         for (int k = 0; k < kMix; ++k)
         {
-            for (int i = 0; i < modes; ++i)
-            {
-                r ^= r << 13; r ^= r >> 17; r ^= r << 5;
-                mixer[k][i] = omega2[i] > 0 ? (r & 0x10000 ? 1.0f : -1.0f) * (0.5f + (float) (r >> 24) / 256.0f) : 0.0f;
-            }
+            float* x = mixer[k];
+            std::copy_n (seeds.data() + k * modes, active, x);
+            std::fill (x + active, x + modes, 0.0f);
             // 互いに直交させて、長さを 1 にする (最後の 1 本は S を測る向きなので、直交させない)
             if (k < kMix - 1)
                 for (int o = 0; o < k; ++o)
                 {
-                    double d = 0;
-                    for (int i = 0; i < modes; ++i) d += (double) mixer[k][i] * mixer[o][i];
-                    for (int i = 0; i < modes; ++i) mixer[k][i] -= (float) d * mixer[o][i];
+                    const __m256 d = _mm256_set1_ps ((float) dot (x, mixer[o]));
+                    for (int i = 0; i < modes; i += 8) _mm256_store_ps (x + i, _mm256_sub_ps (_mm256_load_ps (x + i), _mm256_mul_ps (d, _mm256_load_ps (mixer[o] + i))));
                 }
-            double n = 1e-12;
-            for (int i = 0; i < modes; ++i) n += (double) mixer[k][i] * mixer[k][i];
-            for (int i = 0; i < modes; ++i) mixer[k][i] *= (float) (1 / std::sqrt (n));
+            const __m256 scale = _mm256_set1_ps ((float) (1 / std::sqrt (1e-12 + dot (x, x))));
+            for (int i = 0; i < modes; i += 8) _mm256_store_ps (x + i, _mm256_mul_ps (_mm256_load_ps (x + i), scale));
         }
     }
-
-    void shimmer (float b2)
+    // 向きのもとになる、でたらめな値 (起動時に 1 度だけ作る)
+    struct MixerSeeds
     {
-        __m256 A0 = _mm256_setzero_ps(), B0 = A0, A1 = A0, B1 = A0, S = A0;
-        const __m256 h = _mm256_set1_ps (0.5f * dt * b2);
-        for (int i = 0; i < modes; i += 8)
+        std::array<float, (size_t) kMix * kModes> x {};
+        static const MixerSeeds& get() { static const MixerSeeds t; return t; }
+        MixerSeeds()
         {
-            const __m256 q0 = _mm256_load_ps (q + i);
-            const __m256 w = _mm256_fnmadd_ps (_mm256_mul_ps (h, _mm256_load_ps (omega2 + i)), q0, _mm256_load_ps (v + i));
-            A0 = _mm256_fmadd_ps (_mm256_load_ps (mixer[0] + i), w, A0);
-            B0 = _mm256_fmadd_ps (_mm256_load_ps (mixer[1] + i), w, B0);
-            A1 = _mm256_fmadd_ps (_mm256_load_ps (mixer[2] + i), w, A1);
-            B1 = _mm256_fmadd_ps (_mm256_load_ps (mixer[3] + i), w, B1);
-            S = _mm256_fmadd_ps (_mm256_load_ps (mixer[4] + i), q0, S);
+            std::uint32_t r = 2463534242u;
+            for (float& y : x)
+            {
+                r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+                y = (r & 0x10000 ? 1.0f : -1.0f) * (0.5f + (float) (r >> 24) / 256.0f);
+            }
         }
-        const float half = 0.5f * kShimmerRate * dt * mixing * hsum (S);
-        if (std::abs (half) < 1e-6f) return;
+    };
+
+    struct Sums { __m256 a0 = _mm256_setzero_ps(), b0 = a0, a1 = a0, b1 = a0, s = a0; };
+    void addSums (Sums& k, int i, __m256 h, __m256 q0, __m256 v0) const
+    {
+        const __m256 w = _mm256_fnmadd_ps (_mm256_mul_ps (h, _mm256_load_ps (omega2 + i)), q0, v0);
+        k.a0 = _mm256_fmadd_ps (_mm256_load_ps (mixer[0] + i), w, k.a0);
+        k.b0 = _mm256_fmadd_ps (_mm256_load_ps (mixer[1] + i), w, k.b0);
+        k.a1 = _mm256_fmadd_ps (_mm256_load_ps (mixer[2] + i), w, k.a1);
+        k.b1 = _mm256_fmadd_ps (_mm256_load_ps (mixer[3] + i), w, k.b1);
+        k.s = _mm256_fmadd_ps (_mm256_load_ps (mixer[4] + i), q0, k.s);
+    }
+    void keep (const Sums& k, float b2)
+    {
+        ahead = { hsum (k.a0), hsum (k.b0), hsum (k.a1), hsum (k.b1), hsum (k.s) };
+        aheadFor = b2;
+        aheadOk = true;
+    }
+
+    // v に足す分 (mixer の前の 4 本に掛ける値) を決める。回すほど揺れていなければ false。足すのは blend か step
+    bool shimmer (float b2, std::array<__m256, 4>& turns)
+    {
+        if (! aheadOk || aheadFor != b2)  // 前のサンプルの後半で作っていないとき (叩いた瞬間や、つまみを動かした直後)
+        {
+            Sums k;
+            const __m256 h = _mm256_set1_ps (0.5f * dt * b2);
+            for (int i = 0; i < modes; i += 8) addSums (k, i, h, _mm256_load_ps (q + i), _mm256_load_ps (v + i));
+            keep (k, b2);
+        }
+        aheadOk = false;
+        const auto [a0, b0, a1, b1, S] = ahead;
+        const float half = 0.5f * kShimmerRate * dt * mixing * S;
+        if (std::abs (half) < 1e-6f) return false;
         const float k = 2 * half / (1 + half * half);
-        const float a0 = hsum (A0), b0 = hsum (B0), a1 = hsum (A1), b1 = hsum (B1);
-        const __m256 xa0 = _mm256_set1_ps (k * (b0 - half * a0)), xb0 = _mm256_set1_ps (-k * (a0 + half * b0));
-        const __m256 xa1 = _mm256_set1_ps (k * (b1 - half * a1)), xb1 = _mm256_set1_ps (-k * (a1 + half * b1));
+        turns = { _mm256_set1_ps (k * (b0 - half * a0)), _mm256_set1_ps (-k * (a0 + half * b0)),
+                  _mm256_set1_ps (k * (b1 - half * a1)), _mm256_set1_ps (-k * (a1 + half * b1)) };
+        return true;
+    }
+    __m256 blended (int i, __m256 x, const std::array<__m256, 4>& turns) const
+    {
+        x = _mm256_fmadd_ps (_mm256_load_ps (mixer[0] + i), turns[0], x);
+        x = _mm256_fmadd_ps (_mm256_load_ps (mixer[1] + i), turns[1], x);
+        x = _mm256_fmadd_ps (_mm256_load_ps (mixer[2] + i), turns[2], x);
+        return _mm256_fmadd_ps (_mm256_load_ps (mixer[3] + i), turns[3], x);
+    }
+    void blend (const std::array<__m256, 4>& turns)
+    {
+        for (int i = 0; i < modes; i += 8) _mm256_store_ps (v + i, blended (i, _mm256_load_ps (v + i), turns));
+    }
+
+    // 速度を 1 サンプル進める。Mix: Shimmer の分を足す、Force: 叩く力がある、Still: 音程も減衰も、もとの値のまま
+    template <bool Mix, bool Force, bool Still>
+    void step (float b2, float damp, float Fdt, const std::array<__m256, 4>& turnsIn)
+    {
+        const __m256 b8 = _mm256_set1_ps (b2), f8 = _mm256_set1_ps (Fdt), ck = _mm256_set1_ps (damp);
+        const auto turns = turnsIn;
+        auto moved = [&] (int i, __m256 v0)
+        {
+            __m256 x, k = _mm256_load_ps (c2 + i);
+            if constexpr (Still) x = _mm256_mul_ps (v0, _mm256_load_ps (c1 + i));
+            else { x = _mm256_mul_ps (_mm256_mul_ps (v0, ck), _mm256_load_ps (c1 + i)); k = _mm256_mul_ps (k, b8); }
+            x = _mm256_fnmadd_ps (k, _mm256_load_ps (q + i), x);
+            if constexpr (Force) x = _mm256_fmadd_ps (_mm256_load_ps (phs + i), f8, x);
+            return x;
+        };
+        __m256 au = _mm256_setzero_ps();
         for (int i = 0; i < modes; i += 8)
         {
-            __m256 x = _mm256_load_ps (v + i);
-            x = _mm256_fmadd_ps (_mm256_load_ps (mixer[0] + i), xa0, x);
-            x = _mm256_fmadd_ps (_mm256_load_ps (mixer[1] + i), xb0, x);
-            x = _mm256_fmadd_ps (_mm256_load_ps (mixer[2] + i), xa1, x);
-            x = _mm256_fmadd_ps (_mm256_load_ps (mixer[3] + i), xb1, x);
+            __m256 v0 = _mm256_load_ps (v + i);
+            if constexpr (Mix) v0 = blended (i, v0, turns);
+            const __m256 x = moved (i, v0);
             _mm256_store_ps (v + i, x);
+            au = _mm256_fmadd_ps (_mm256_load_ps (phcRaw + i), _mm256_add_ps (x, v0), au);
         }
+        u = 0.5f * hsum (au);
+        for (int i = kModes; highAwake && i < kModes + high; i += 8) _mm256_store_ps (v + i, moved (i, _mm256_load_ps (v + i)));
+    }
+
+    // モードの揺れの大きさの、いちばん大きい値。floor をはっきり超えたものが見つかれば、そこでやめる
+    float loudest (int from, int count, float floor) const
+    {
+        const __m256 sign = _mm256_set1_ps (-0.0f);
+        alignas (32) float x[8];
+        float e = 0;
+        for (int i = from; i < from + count && e < 2 * floor; i += 8)
+        {
+            const __m256 move = _mm256_andnot_ps (sign, _mm256_load_ps (v + i)), bent = _mm256_andnot_ps (sign, _mm256_load_ps (q + i));
+            _mm256_store_ps (x, _mm256_add_ps (move, _mm256_mul_ps (bent, _mm256_sqrt_ps (_mm256_load_ps (omega2 + i)))));
+            for (float y : x) e = std::max (e, y);
+        }
+        return e;
     }
 
     // 響き線: 膜の揺れがしきい値を超えた分だけ、線の雑音を出す。ほかのパッドに揺らされたときも鳴る。出力に足すだけで、膜には返さない
@@ -803,7 +977,6 @@ private:
     static constexpr double kAirTilt = -0.3, kAirLoss = 0.4;  // 3・5・7… 倍の、音量と減衰の傾き
     float airQ[kAir] {}, airV[kAir] {}, airOmega2[kAir] {}, airC1[kAir] {}, airC2[kAir] {}, airOut[kAir] {}, airHit[kAir] {}, airCos = 1, airSin = 0;
     alignas (32) float volume[kModes] {};
-    static constexpr int kMix = 5;
     static constexpr double kThin = 1500;           // Hz
     static constexpr float kClosedDecay = 0.2f;     // ペダルを踏み切ったときの余韻 (秒)。Closed Hat と同じ
     static constexpr float kClosedMix = 0.3f;
@@ -811,6 +984,12 @@ private:
     static constexpr float kShimmerRate = 4.8e10f;  // Shimmer 100 % で、揺れ 1 あたりの回す速さ (ラジアン/秒)
     alignas (32) float mixer[kMix][kModes] {};
     int modes = kMinModes, high = 0;
+    int mixedFor = -1, mixedModes = 0;     // mixer を作ったときの、鳴るモードの数と modes
+    std::array<float, 8> shapedFor {};     // モードを決めたときのつまみの値
+    bool shaped = false, aheadOk = false;  // aheadOk: ahead が、今の q・v・mixer・omega2 から作ったもの
+    std::array<float, 5> ahead {};
+    float aheadFor = 0;
+    double turn[ModeTables::kTurns] {}, waveX[ModeTables::kWaves] {}, waveY[ModeTables::kWaves] {};  // 打点での、角度の cos と、板の縦横の sin
     PadParams now, target;
     double fs = 48000;
     float dt = 1.0f / 48000;
@@ -843,7 +1022,7 @@ public:
     explicit Engine (int numPads) : pads ((size_t) std::clamp (numPads, 1, kMaxPads)), con (pads.size()), conLink (pads.size())
     {
         for (size_t p = 0; p < pads.size(); ++p) pads[p].setSeed (12345u + 7919u * (std::uint32_t) p);
-        ModeTables::get();
+        Pad::warmUp();
     }
 
     int size() const { return (int) pads.size(); }
@@ -854,7 +1033,8 @@ public:
         fs = sampleRate;
         rooms.prepare (fs);
         gate.prepare (fs);
-        for (auto& p : pads) { p.prepare (fs); p.snapToTarget(); }
+        // モードの計算は重いので、演奏が始まってからではなく、ここで済ませる
+        for (auto& p : pads) { p.prepare (fs); p.snapToTarget(); if (p.glide()) p.updateModes(); }
         coupling = couplingTarget;
         link = linkTarget;
         react = reactTarget;
@@ -940,7 +1120,8 @@ private:
                 {
                     auto& pd = pads[p];
                     if (! pd.awake) continue;
-                    pd.advance();
+                    if (! pd.advanced) pd.advance();
+                    pd.advanced = false;
                     auto& bank = sum[p / kBank];
                     for (int d = 0; d < kD; ++d) { bank[d] += con[p][d] * pd.u; linkSum[d] += conLink[p][d] * pd.u; }
                 }
@@ -965,6 +1146,9 @@ private:
                     force[k] = toForce (sb);
                 }
             }
+            // 次のサンプルの前半 (advance) は、つまみの更新も打撃も挟まらないなら、後半のすぐあとに済ませる。
+            // パッドごとに見れば順番は同じで、パッドの状態を 1 サンプルに 2 回メモリから読み直さずにすむ
+            const bool goOn = coupled && i + 1 < n && chunkLeft > 0;
             float l = 0, r = 0, sl = 0, sr = 0, gl = 0, gr = 0;
             for (size_t p = 0; p < pads.size(); ++p)
             {
@@ -978,6 +1162,7 @@ private:
                 }
                 if (! coupled) pd.advance();
                 float y = pd.finish ((float) Fc);
+                if (goOn) { pd.advance(); pd.advanced = true; }
                 if (pd.params().gate > 0)
                 {
                     const float z = y * pd.params().gate * pd.hitWindow (gateType == 1);

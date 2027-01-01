@@ -241,6 +241,7 @@ void RN64Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     for (const auto meta : midi)
     {
+        if (meta.numBytes > 3) continue;  // SysEx などは使わない。getMessage は長いメッセージを写すときにメモリを確保するので、その前に飛ばす
         const auto m = meta.getMessage();
         const int at = juce::jlimit (pos, n, meta.samplePosition);
         repeatUntil (at);
@@ -258,6 +259,9 @@ void RN64Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     renderTo (n);
     outGain.applyGain (buffer, n);
 
+    // 画面に出すだけなので、小さいバッファーでは毎回は測らない
+    if ((sinceMotion += n) < fs * 0.005) return;
+    sinceMotion = 0;
     for (int p = 0; p < kPads; ++p)
     {
         auto& pd = engine.pad (p);
