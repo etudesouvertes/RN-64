@@ -1,4 +1,4 @@
-﻿RN-64 1.0.0 - third-party components / 使っている部品
+﻿RN-64 1.0.1 - third-party components / 使っている部品
 
 RN-64 includes the following software. Their licence texts follow.
 RN-64 は、次のソフトウェアを含んでいます。各ライセンスの全文は、この後に続きます。

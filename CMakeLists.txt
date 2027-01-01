@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(RN64 VERSION 1.0.0) # 製品名は RN-64（PRODUCT_NAME）。Resonant Network ＋ 64 パッド
+project(RN64 VERSION 1.0.1) # 製品名は RN-64（PRODUCT_NAME）。Resonant Network ＋ 64 パッド
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
