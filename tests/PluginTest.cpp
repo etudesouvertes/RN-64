@@ -51,6 +51,18 @@ int main (int argc, char** argv)
     a.strikeFromUI (0, 1.0f);
     for (int i = 0; i < 20; ++i) { a.processBlock (buf, none); without = juce::jmax (without, buf.getMagnitude (0, 512)); }
     ok &= report ("muted kick leaves only the resonance", with > 0.01f && without == 0);
+    {
+        // DAW が 0 と 1 の間の値を送っても、Mute は入か切のどちらか（保存して読み戻しても同じ値になるように）
+        RN64Processor p;
+        auto* mute = p.apvts.getParameter ("p01_mute");
+        bool snapped = mute->getNumSteps() == 2 && mute->getText (0, 16) == "Off" && mute->getText (1, 16) == "On";
+        for (float v : { 0.84f, 0.3f, 0.6f, 0.0f, 1.0f })
+        {
+            mute->setValueNotifyingHost (v);
+            snapped &= mute->getValue() == (v < 0.5f ? 0.0f : 1.0f);
+        }
+        ok &= report ("Mute is only ever off or on", snapped);
+    }
 
     // 閉じたハイハットが、開いたハイハットを止める。共鳴は切っておく (このときは 0 %)
     auto openHatAfter = [&] (int second)

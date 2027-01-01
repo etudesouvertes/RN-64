@@ -100,7 +100,8 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
         for (auto& d : padParamDefs())
             group->addChild (makeParam (padParamId (p, d.id), padLabel (p) + " " + d.name, d.lo, d.hi, d.centre, kit.p.*d.field, d.unit));
         // ミュートしたパッドは音だけが消え、叩けばほかのパッドを揺らす (共鳴だけを聴くため)
-        group->addChild (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { padParamId (p, "mute"), 1 }, padLabel (p) + " Mute", false));
+        // AudioParameterBool は DAW から来た 0.8 のような値を丸めずに持ち、保存して読み戻すと値が変わって見えるので、選択肢にする
+        group->addChild (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { padParamId (p, "mute"), 1 }, padLabel (p) + " Mute", juce::StringArray { "Off", "On" }, 0));
         layout.add (std::move (group));
     }
     return layout;
