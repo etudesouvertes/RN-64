@@ -1,5 +1,6 @@
 // マニュアルの図 (images/*.png) と、一覧 (params.tsv・pads.tsv) を、本物の画面と音源から作る。
 //   RN64ManualShots <出力先: docs/manual>
+//   RN64ManualShots <出力先> --check   画面の確認用: 日本語と英語で、全体・説明文・About を撮る (マニュアルには使わない)
 #include "PluginEditor.h"
 #include "AppSettings.h"
 #include <iostream>
@@ -89,6 +90,42 @@ bool writeTables (RN64Processor& p, const juce::File& docs)
 }
 } // namespace
 
+// 書体の確認用。About には保存用のフォルダーの場所が写るので、できた画像は配らない
+bool checkShots (juce::File out)
+{
+    bool ok = true;
+    for (const auto id : { Lang::Id::ja, Lang::Id::en })
+    {
+        Lang::set (id, false);
+        const juce::String lang (id == Lang::Id::ja ? "ja" : "en");
+        Shots s (out);
+        s.play ({ 49, 45, 38, 36 });
+        s.write (("window-" + lang).toRawUTF8(), s.take());
+        juce::Image tips (juce::Image::ARGB, 1260, 1200, true);
+        {
+            juce::Graphics g (tips);
+            g.fillAll (juce::Colours::white);
+            g.addTransform (juce::AffineTransform::scale (kScale));
+            int y = 10;
+            for (auto* c : s.ed->getChildren())
+                if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (c); t != nullptr && t->getTooltip().isNotEmpty() && y < 700)
+                {
+                    const auto r = s.ed->getLookAndFeel().getTooltipBounds (t->getTooltip(), {}, { 0, 0, 800, 800 });
+                    juce::Graphics::ScopedSaveState save (g);
+                    g.setOrigin (10, y);
+                    s.ed->getLookAndFeel().drawTooltip (g, t->getTooltip(), r.getWidth(), r.getHeight());
+                    y += r.getHeight() + 8;
+                }
+        }
+        s.write (("tips-" + lang).toRawUTF8(), tips);
+        for (auto* c : s.ed->getChildren())
+            if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText() == "About") b->onClick();
+        s.write (("about-" + lang).toRawUTF8(), s.take());
+        ok &= s.ok;
+    }
+    return ok;
+}
+
 int main (int argc, char** argv)
 {
     if (argc < 2) { std::cout << "usage: RN64ManualShots <docs/manual>\n"; return 1; }
@@ -98,6 +135,8 @@ int main (int argc, char** argv)
     Lang::set (Lang::Id::en, false);  // 画面は英語で (OS の言語に左右されないように)
     const auto docs = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[1]));
     bool ok = false;
+    if (argc > 2 && juce::String (argv[2]) == "--check") ok = checkShots (docs);
+    else
     {
         Shots s (docs);
         s.ok &= writeTables (s.p, docs);

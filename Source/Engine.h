@@ -18,9 +18,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <immintrin.h>
 #include <vector>
 #include "Gate.h"
+#include "Simd.h"
 
 namespace rn64 {
 
@@ -197,31 +197,23 @@ private:
     }
 };
 
-inline float hsum (__m256 x)
-{
-    const __m128 a = _mm_add_ps (_mm256_castps256_ps128 (x), _mm256_extractf128_ps (x, 1));
-    const __m128 b = _mm_add_ps (a, _mm_movehl_ps (a, a));
-    return _mm_cvtss_f32 (_mm_add_ss (b, _mm_shuffle_ps (b, b, 1)));
-}
-
 // 4 個ずつの exp と sin。キットを替えた直後は、1 ミリ秒に何万回も要るので。誤差は double の最後の桁くらいで、float に直すと std:: と同じになる
-inline __m256d exp4 (__m256d x)  // |x| < 700
+inline D4 exp4 (D4 x)  // |x| < 700
 {
-    const __m256d n = _mm256_round_pd (_mm256_mul_pd (x, _mm256_set1_pd (1.4426950408889634)), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    const __m256d t = _mm256_fnmadd_pd (n, _mm256_set1_pd (1.90821492927058770002e-10), _mm256_fnmadd_pd (n, _mm256_set1_pd (6.93147180369123816490e-01), x));
-    __m256d y = _mm256_set1_pd (1.0 / 6227020800.0);
+    const D4 n = vRound (vMul (x, vSet (1.4426950408889634)));
+    const D4 t = vFnma (n, vSet (1.90821492927058770002e-10), vFnma (n, vSet (6.93147180369123816490e-01), x));
+    D4 y = vSet (1.0 / 6227020800.0);
     for (const double c : { 1 / 479001600.0, 1 / 39916800.0, 1 / 3628800.0, 1 / 362880.0, 1 / 40320.0, 1 / 5040.0, 1 / 720.0, 1 / 120.0, 1 / 24.0, 1 / 6.0, 0.5, 1.0, 1.0 })
-        y = _mm256_fmadd_pd (y, t, _mm256_set1_pd (c));
-    const __m256i power = _mm256_slli_epi64 (_mm256_add_epi64 (_mm256_cvtepi32_epi64 (_mm256_cvtpd_epi32 (n)), _mm256_set1_epi64x (1023)), 52);
-    return _mm256_mul_pd (y, _mm256_castsi256_pd (power));
+        y = vFma (y, t, vSet (c));
+    return vMul (y, vPow2 (n));
 }
-inline __m256d sin4 (__m256d x)  // 0 <= x < 1.2
+inline D4 sin4 (D4 x)  // 0 <= x < 1.2
 {
-    const __m256d z = _mm256_mul_pd (x, x);
-    __m256d y = _mm256_set1_pd (1 / 51090942171709440000.0);
+    const D4 z = vMul (x, x);
+    D4 y = vSet (1 / 51090942171709440000.0);
     for (const double c : { -1 / 121645100408832000.0, 1 / 355687428096000.0, -1 / 1307674368000.0, 1 / 6227020800.0, -1 / 39916800.0, 1 / 362880.0, -1 / 5040.0, 1 / 120.0, -1 / 6.0 })
-        y = _mm256_fmadd_pd (y, z, _mm256_set1_pd (c));
-    return _mm256_fmadd_pd (_mm256_mul_pd (x, z), y, x);
+        y = vFma (y, z, vSet (c));
+    return vFma (vMul (x, z), y, x);
 }
 
 class Pad
@@ -458,7 +450,7 @@ public:
         const float b = 1.0f + bendRange * bendEnv;
         bendEnv *= bendDecay;
         const float b2 = b * b, damp = chokeMul * pedalMul * dampMul, Fdt = F * dt;
-        std::array<__m256, 4> turns;
+        std::array<F8, 4> turns;
         bool mix = mixing > 0 && shimmer (b2, turns);
         if (now.tube > 0)
         {
@@ -477,21 +469,21 @@ public:
     // 1 サンプルの後半: 結合の力 Fc を足して変位を進める。戻り値は収音点の速度
     float finish (float Fc)
     {
-        const __m256 fc8 = _mm256_set1_ps (Fc * dt), d = _mm256_set1_ps (dt);
-        __m256 ay = _mm256_setzero_ps();
+        const F8 fc8 = vSet (Fc * dt), d = vSet (dt);
+        F8 ay = vSet (0.0f);
         if (mixing > 0)
         {
             // Shimmer の、次のサンプルの前半で要る和も、q と v が手元にあるうちに作っておく
             const float b = 1.0f + bendRange * bendEnv;
             Sums sums;
-            const __m256 h = _mm256_set1_ps (0.5f * dt * (b * b));
+            const F8 h = vSet (0.5f * dt * (b * b));
             for (int i = 0; i < modes; i += 8)
             {
-                const __m256 x = _mm256_fmadd_ps (_mm256_load_ps (phc + i), fc8, _mm256_load_ps (v + i));
-                const __m256 y = _mm256_fmadd_ps (d, x, _mm256_load_ps (q + i));
-                _mm256_store_ps (v + i, x);
-                _mm256_store_ps (q + i, y);
-                ay = _mm256_fmadd_ps (_mm256_load_ps (php + i), x, ay);
+                const F8 x = vFma (vLoad (phc + i), fc8, vLoad (v + i));
+                const F8 y = vFma (d, x, vLoad (q + i));
+                vStore (v + i, x);
+                vStore (q + i, y);
+                ay = vFma (vLoad (php + i), x, ay);
                 addSums (sums, i, h, y, x);
             }
             keep (sums, b * b);
@@ -501,19 +493,19 @@ public:
             aheadOk = false;
             for (int i = 0; i < modes; i += 8)
             {
-                const __m256 x = _mm256_fmadd_ps (_mm256_load_ps (phc + i), fc8, _mm256_load_ps (v + i));
-                _mm256_store_ps (v + i, x);
-                _mm256_store_ps (q + i, _mm256_fmadd_ps (d, x, _mm256_load_ps (q + i)));
-                ay = _mm256_fmadd_ps (_mm256_load_ps (php + i), x, ay);
+                const F8 x = vFma (vLoad (phc + i), fc8, vLoad (v + i));
+                vStore (v + i, x);
+                vStore (q + i, vFma (d, x, vLoad (q + i)));
+                ay = vFma (vLoad (php + i), x, ay);
             }
         }
         for (int i = kModes; highAwake && i < kModes + high; i += 8)
         {
-            const __m256 x = _mm256_load_ps (v + i);
-            _mm256_store_ps (q + i, _mm256_fmadd_ps (d, x, _mm256_load_ps (q + i)));
-            ay = _mm256_fmadd_ps (_mm256_load_ps (php + i), x, ay);
+            const F8 x = vLoad (v + i);
+            vStore (q + i, vFma (d, x, vLoad (q + i)));
+            ay = vFma (vLoad (php + i), x, ay);
         }
-        float y = hsum (ay) * (1 - kAirMask * now.tube);  // 筒のある太鼓では、皮の雑多な倍音より筒の音が前に出る
+        float y = vSum (ay) * (1 - kAirMask * now.tube);  // 筒のある太鼓では、皮の雑多な倍音より筒の音が前に出る
         if (now.tube > 0) for (int k = 0; k < kAir; ++k) y += airOut[k] * airV[k];
         if (now.wires > 0) y += wireNoise (y);
         if (clash > 0) y += clashNoise (y);
@@ -695,23 +687,23 @@ private:
     // 低い順に並んでいるので、top を超えたらやめる。count は 4 の倍数
     void tuneModes (Tuned& out, const double* drumLog, const double* plateLog, int count, float m, double logTune, double loss, double top) const
     {
-        auto all = [] (double x) { return _mm256_set1_pd (x); };
-        const __m256d skinPart = all (1 - m), platePart = all (m), one = all (1), step = all (dt);
+        auto all = [] (double x) { return vSet (x); };
+        const D4 skinPart = all (1 - m), platePart = all (m), one = all (1), step = all (dt);
         for (int i = 0; i < count; i += 4)
         {
-            const __m256d lf = _mm256_add_pd (_mm256_add_pd (all (logTune), _mm256_mul_pd (skinPart, _mm256_loadu_pd (drumLog + i))),
-                                              _mm256_mul_pd (platePart, _mm256_loadu_pd (plateLog + i)));
-            const __m256d f = exp4 (lf);
-            _mm256_store_pd (out.freq + i, f);
+            const D4 lf = vAdd (vAdd (all (logTune), vMul (skinPart, vLoad (drumLog + i))),
+                                              vMul (platePart, vLoad (plateLog + i)));
+            const D4 f = exp4 (lf);
+            vStore (out.freq + i, f);
             if (out.freq[i] > top) break;
-            const __m256d om = _mm256_mul_pd (all (2.0 * fs), sin4 (_mm256_div_pd (_mm256_mul_pd (all (kPi), f), all (fs)))), om2 = _mm256_mul_pd (om, om);
-            const __m256d steep = exp4 (_mm256_mul_pd (all (1.5), _mm256_sub_pd (lf, all (6.907755))));
-            const __m256d lost = _mm256_mul_pd (_mm256_mul_pd (all (6.9078 / now.decay), _mm256_add_pd (one, _mm256_mul_pd (all (loss), steep))), step);
-            const __m256d below = _mm256_add_pd (one, lost);
-            _mm256_store_pd (out.omega2 + i, om2);
-            _mm256_store_pd (out.inverse + i, _mm256_div_pd (one, below));
-            _mm256_store_pd (out.keep + i, _mm256_div_pd (_mm256_sub_pd (one, lost), below));
-            _mm256_store_pd (out.push + i, _mm256_div_pd (_mm256_mul_pd (om2, step), below));
+            const D4 om = vMul (all (2.0 * fs), sin4 (vDiv (vMul (all (kPi), f), all (fs)))), om2 = vMul (om, om);
+            const D4 steep = exp4 (vMul (all (1.5), vSub (lf, all (6.907755))));
+            const D4 lost = vMul (vMul (all (6.9078 / now.decay), vAdd (one, vMul (all (loss), steep))), step);
+            const D4 below = vAdd (one, lost);
+            vStore (out.omega2 + i, om2);
+            vStore (out.inverse + i, vDiv (one, below));
+            vStore (out.keep + i, vDiv (vSub (one, lost), below));
+            vStore (out.push + i, vDiv (vMul (om2, step), below));
         }
     }
 
@@ -775,14 +767,14 @@ private:
 
     void driveTube (float b2, float impulse)
     {
-        const __m256 h = _mm256_set1_ps (0.5f * dt * b2);
-        __m256 a8 = _mm256_setzero_ps();
+        const F8 h = vSet (0.5f * dt * b2);
+        F8 a8 = vSet (0.0f);
         for (int i = 0; i < modes; i += 8)
         {
-            const __m256 w = _mm256_fnmadd_ps (_mm256_mul_ps (h, _mm256_load_ps (omega2 + i)), _mm256_load_ps (q + i), _mm256_load_ps (v + i));
-            a8 = _mm256_fmadd_ps (_mm256_load_ps (volume + i), w, a8);
+            const F8 w = vFnma (vMul (h, vLoad (omega2 + i)), vLoad (q + i), vLoad (v + i));
+            a8 = vFma (vLoad (volume + i), w, a8);
         }
-        const float before = hsum (a8);
+        const float before = vSum (a8);
         float head = before;
         for (int k = 0; k < kAir; ++k)
         {
@@ -793,8 +785,8 @@ private:
             airV[k] = airC1[k] * (airV[k] + w2 - w) - airC2[k] * airQ[k] + airHit[k] * impulse;
             airQ[k] += dt * airV[k];
         }
-        const __m256 d = _mm256_set1_ps (head - before);
-        for (int i = 0; i < modes; i += 8) _mm256_store_ps (v + i, _mm256_fmadd_ps (_mm256_load_ps (volume + i), d, _mm256_load_ps (v + i)));
+        const F8 d = vSet (head - before);
+        for (int i = 0; i < modes; i += 8) vStore (v + i, vFma (vLoad (volume + i), d, vLoad (v + i)));
     }
 
     // Shimmer: 速度の空間で、向き a_k と b_k の張る面を、板の揺れ S に比例した角度だけ回す。回転なのでエネルギーは変わらず、
@@ -812,10 +804,9 @@ private:
         const auto& seeds = MixerSeeds::get().x;
         auto dot = [this] (const float* x, const float* y)
         {
-            __m256d sum = _mm256_setzero_pd();
-            for (int i = 0; i < modes; i += 4) sum = _mm256_fmadd_pd (_mm256_cvtps_pd (_mm_load_ps (x + i)), _mm256_cvtps_pd (_mm_load_ps (y + i)), sum);
-            const __m128d half = _mm_add_pd (_mm256_castpd256_pd128 (sum), _mm256_extractf128_pd (sum, 1));
-            return _mm_cvtsd_f64 (_mm_add_sd (half, _mm_unpackhi_pd (half, half)));
+            D4 sum = vSet (0.0);
+            for (int i = 0; i < modes; i += 4) sum = vFma (vWiden (x + i), vWiden (y + i), sum);
+            return vSum (sum);
         };
         for (int k = 0; k < kMix; ++k)
         {
@@ -826,11 +817,11 @@ private:
             if (k < kMix - 1)
                 for (int o = 0; o < k; ++o)
                 {
-                    const __m256 d = _mm256_set1_ps ((float) dot (x, mixer[o]));
-                    for (int i = 0; i < modes; i += 8) _mm256_store_ps (x + i, _mm256_sub_ps (_mm256_load_ps (x + i), _mm256_mul_ps (d, _mm256_load_ps (mixer[o] + i))));
+                    const F8 d = vSet ((float) dot (x, mixer[o]));
+                    for (int i = 0; i < modes; i += 8) vStore (x + i, vSub (vLoad (x + i), vMul (d, vLoad (mixer[o] + i))));
                 }
-            const __m256 scale = _mm256_set1_ps ((float) (1 / std::sqrt (1e-12 + dot (x, x))));
-            for (int i = 0; i < modes; i += 8) _mm256_store_ps (x + i, _mm256_mul_ps (_mm256_load_ps (x + i), scale));
+            const F8 scale = vSet ((float) (1 / std::sqrt (1e-12 + dot (x, x))));
+            for (int i = 0; i < modes; i += 8) vStore (x + i, vMul (vLoad (x + i), scale));
         }
     }
     // 向きのもとになる、でたらめな値 (起動時に 1 度だけ作る)
@@ -849,31 +840,31 @@ private:
         }
     };
 
-    struct Sums { __m256 a0 = _mm256_setzero_ps(), b0 = a0, a1 = a0, b1 = a0, s = a0; };
-    void addSums (Sums& k, int i, __m256 h, __m256 q0, __m256 v0) const
+    struct Sums { F8 a0 = vSet (0.0f), b0 = a0, a1 = a0, b1 = a0, s = a0; };
+    void addSums (Sums& k, int i, F8 h, F8 q0, F8 v0) const
     {
-        const __m256 w = _mm256_fnmadd_ps (_mm256_mul_ps (h, _mm256_load_ps (omega2 + i)), q0, v0);
-        k.a0 = _mm256_fmadd_ps (_mm256_load_ps (mixer[0] + i), w, k.a0);
-        k.b0 = _mm256_fmadd_ps (_mm256_load_ps (mixer[1] + i), w, k.b0);
-        k.a1 = _mm256_fmadd_ps (_mm256_load_ps (mixer[2] + i), w, k.a1);
-        k.b1 = _mm256_fmadd_ps (_mm256_load_ps (mixer[3] + i), w, k.b1);
-        k.s = _mm256_fmadd_ps (_mm256_load_ps (mixer[4] + i), q0, k.s);
+        const F8 w = vFnma (vMul (h, vLoad (omega2 + i)), q0, v0);
+        k.a0 = vFma (vLoad (mixer[0] + i), w, k.a0);
+        k.b0 = vFma (vLoad (mixer[1] + i), w, k.b0);
+        k.a1 = vFma (vLoad (mixer[2] + i), w, k.a1);
+        k.b1 = vFma (vLoad (mixer[3] + i), w, k.b1);
+        k.s = vFma (vLoad (mixer[4] + i), q0, k.s);
     }
     void keep (const Sums& k, float b2)
     {
-        ahead = { hsum (k.a0), hsum (k.b0), hsum (k.a1), hsum (k.b1), hsum (k.s) };
+        ahead = { vSum (k.a0), vSum (k.b0), vSum (k.a1), vSum (k.b1), vSum (k.s) };
         aheadFor = b2;
         aheadOk = true;
     }
 
     // v に足す分 (mixer の前の 4 本に掛ける値) を決める。回すほど揺れていなければ false。足すのは blend か step
-    bool shimmer (float b2, std::array<__m256, 4>& turns)
+    bool shimmer (float b2, std::array<F8, 4>& turns)
     {
         if (! aheadOk || aheadFor != b2)  // 前のサンプルの後半で作っていないとき (叩いた瞬間や、つまみを動かした直後)
         {
             Sums k;
-            const __m256 h = _mm256_set1_ps (0.5f * dt * b2);
-            for (int i = 0; i < modes; i += 8) addSums (k, i, h, _mm256_load_ps (q + i), _mm256_load_ps (v + i));
+            const F8 h = vSet (0.5f * dt * b2);
+            for (int i = 0; i < modes; i += 8) addSums (k, i, h, vLoad (q + i), vLoad (v + i));
             keep (k, b2);
         }
         aheadOk = false;
@@ -881,60 +872,59 @@ private:
         const float half = 0.5f * kShimmerRate * dt * mixing * S;
         if (std::abs (half) < 1e-6f) return false;
         const float k = 2 * half / (1 + half * half);
-        turns = { _mm256_set1_ps (k * (b0 - half * a0)), _mm256_set1_ps (-k * (a0 + half * b0)),
-                  _mm256_set1_ps (k * (b1 - half * a1)), _mm256_set1_ps (-k * (a1 + half * b1)) };
+        turns = { vSet (k * (b0 - half * a0)), vSet (-k * (a0 + half * b0)),
+                  vSet (k * (b1 - half * a1)), vSet (-k * (a1 + half * b1)) };
         return true;
     }
-    __m256 blended (int i, __m256 x, const std::array<__m256, 4>& turns) const
+    F8 blended (int i, F8 x, const std::array<F8, 4>& turns) const
     {
-        x = _mm256_fmadd_ps (_mm256_load_ps (mixer[0] + i), turns[0], x);
-        x = _mm256_fmadd_ps (_mm256_load_ps (mixer[1] + i), turns[1], x);
-        x = _mm256_fmadd_ps (_mm256_load_ps (mixer[2] + i), turns[2], x);
-        return _mm256_fmadd_ps (_mm256_load_ps (mixer[3] + i), turns[3], x);
+        x = vFma (vLoad (mixer[0] + i), turns[0], x);
+        x = vFma (vLoad (mixer[1] + i), turns[1], x);
+        x = vFma (vLoad (mixer[2] + i), turns[2], x);
+        return vFma (vLoad (mixer[3] + i), turns[3], x);
     }
-    void blend (const std::array<__m256, 4>& turns)
+    void blend (const std::array<F8, 4>& turns)
     {
-        for (int i = 0; i < modes; i += 8) _mm256_store_ps (v + i, blended (i, _mm256_load_ps (v + i), turns));
+        for (int i = 0; i < modes; i += 8) vStore (v + i, blended (i, vLoad (v + i), turns));
     }
 
     // 速度を 1 サンプル進める。Mix: Shimmer の分を足す、Force: 叩く力がある、Still: 音程も減衰も、もとの値のまま
     template <bool Mix, bool Force, bool Still>
-    void step (float b2, float damp, float Fdt, const std::array<__m256, 4>& turnsIn)
+    void step (float b2, float damp, float Fdt, const std::array<F8, 4>& turnsIn)
     {
-        const __m256 b8 = _mm256_set1_ps (b2), f8 = _mm256_set1_ps (Fdt), ck = _mm256_set1_ps (damp);
+        const F8 b8 = vSet (b2), f8 = vSet (Fdt), ck = vSet (damp);
         const auto turns = turnsIn;
-        auto moved = [&] (int i, __m256 v0)
+        auto moved = [&] (int i, F8 v0)
         {
-            __m256 x, k = _mm256_load_ps (c2 + i);
-            if constexpr (Still) x = _mm256_mul_ps (v0, _mm256_load_ps (c1 + i));
-            else { x = _mm256_mul_ps (_mm256_mul_ps (v0, ck), _mm256_load_ps (c1 + i)); k = _mm256_mul_ps (k, b8); }
-            x = _mm256_fnmadd_ps (k, _mm256_load_ps (q + i), x);
-            if constexpr (Force) x = _mm256_fmadd_ps (_mm256_load_ps (phs + i), f8, x);
+            F8 x, k = vLoad (c2 + i);
+            if constexpr (Still) x = vMul (v0, vLoad (c1 + i));
+            else { x = vMul (vMul (v0, ck), vLoad (c1 + i)); k = vMul (k, b8); }
+            x = vFnma (k, vLoad (q + i), x);
+            if constexpr (Force) x = vFma (vLoad (phs + i), f8, x);
             return x;
         };
-        __m256 au = _mm256_setzero_ps();
+        F8 au = vSet (0.0f);
         for (int i = 0; i < modes; i += 8)
         {
-            __m256 v0 = _mm256_load_ps (v + i);
+            F8 v0 = vLoad (v + i);
             if constexpr (Mix) v0 = blended (i, v0, turns);
-            const __m256 x = moved (i, v0);
-            _mm256_store_ps (v + i, x);
-            au = _mm256_fmadd_ps (_mm256_load_ps (phcRaw + i), _mm256_add_ps (x, v0), au);
+            const F8 x = moved (i, v0);
+            vStore (v + i, x);
+            au = vFma (vLoad (phcRaw + i), vAdd (x, v0), au);
         }
-        u = 0.5f * hsum (au);
-        for (int i = kModes; highAwake && i < kModes + high; i += 8) _mm256_store_ps (v + i, moved (i, _mm256_load_ps (v + i)));
+        u = 0.5f * vSum (au);
+        for (int i = kModes; highAwake && i < kModes + high; i += 8) vStore (v + i, moved (i, vLoad (v + i)));
     }
 
     // モードの揺れの大きさの、いちばん大きい値。floor をはっきり超えたものが見つかれば、そこでやめる
     float loudest (int from, int count, float floor) const
     {
-        const __m256 sign = _mm256_set1_ps (-0.0f);
         alignas (32) float x[8];
         float e = 0;
         for (int i = from; i < from + count && e < 2 * floor; i += 8)
         {
-            const __m256 move = _mm256_andnot_ps (sign, _mm256_load_ps (v + i)), bent = _mm256_andnot_ps (sign, _mm256_load_ps (q + i));
-            _mm256_store_ps (x, _mm256_add_ps (move, _mm256_mul_ps (bent, _mm256_sqrt_ps (_mm256_load_ps (omega2 + i)))));
+            const F8 move = vAbs (vLoad (v + i)), bent = vAbs (vLoad (q + i));
+            vStore (x, vAdd (move, vMul (bent, vSqrt (vLoad (omega2 + i)))));
             for (float y : x) e = std::max (e, y);
         }
         return e;

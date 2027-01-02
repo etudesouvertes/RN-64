@@ -1,4 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
+
+# Mac: Apple シリコンと Intel の両方で動くものを作る（ほかの環境では使われない）。project より先に決める
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Oldest macOS the plug-in runs on")
+set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Mac CPU types to build for")
+
 project(RN64 VERSION 1.0.1) # 製品名は RN-64（PRODUCT_NAME）。Resonant Network ＋ 64 パッド
 
 set(CMAKE_CXX_STANDARD 20)
@@ -23,12 +28,18 @@ endif()
 
 add_subdirectory(external/JUCE)
 
+# Logic Pro と GarageBand は VST3 を読めないので、Mac では AU も作る
+set(RN64_FORMATS VST3 Standalone)
+if(APPLE)
+    list(APPEND RN64_FORMATS AU)
+endif()
+
 juce_add_plugin(RN64
     COMPANY_NAME "Etudes ouvertes" # DAW が化けないよう、アクセントなしの英字（AD-6・DF-8・BZ-16 と同じ）
     BUNDLE_ID "com.etudesouvertes.RN64"
     PLUGIN_MANUFACTURER_CODE Tyos # Études ouvertes の作品で共通
     PLUGIN_CODE Rn64
-    FORMATS VST3 Standalone
+    FORMATS ${RN64_FORMATS}
     PRODUCT_NAME "RN-64" # DAW では「RN-64 (Etudes ouvertes)」と出る。正式名は「Études ouvertes RN-64」
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
@@ -67,7 +78,7 @@ if(MSVC)
     target_compile_options(RN64 PRIVATE /utf-8 /arch:AVX2)
 endif()
 
-# AVX2 のない CPU で落ちる前に止める。AVX2 なしで組むため、本体ではなく VST3・Standalone の側に入れる（BZ-16 と同じ）
+# Windows だけ（Mac は AVX2 を使わない。Source/Simd.h）: AVX2 のない CPU で落ちる前に止める。AVX2 なしで組むため、本体ではなく VST3・Standalone の側に入れる（BZ-16 と同じ）
 target_sources(RN64_VST3 PRIVATE Source/CpuCheck.cpp)
 target_sources(RN64_Standalone PRIVATE Source/CpuCheck.cpp)
 target_compile_definitions(RN64_Standalone PRIVATE RN64_CPUCHECK_DIALOG)

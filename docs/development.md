@@ -5,7 +5,9 @@
 - `Source/PluginProcessor.*`・`PluginEditor.*`：プラグインと画面
 - `Source/RepeatClock.h`：音作りの補助（Repeat）で叩く時刻を決める。保存しないので、パラメーターにはしていない
 - `Source/ParamHelp.h`：つまみの説明文（日英）。`Lang.h`・`AppSettings.h`：言語の切り替えと、その設定（`%APPDATA%\Etudes ouvertes\RN-64\settings.json`）。つまみやボタンを足したら説明文も足す（抜けは `RN64PluginTest` が見つける）
-- `Source/CpuCheck.cpp`：AVX2 のない CPU で落ちる前に止める（BZ-16 と同じ）
+- `Source/Simd.h`：8 個ずつのまとめ計算。Windows は AVX2、Apple シリコンは NEON、Intel の Mac は SSE4.1。音源の中では、CPU 専用の命令を直接使わず、ここの関数を使う
+- `Source/UIFont.h`：画面の書体（Windows と Mac で違う）
+- `Source/CpuCheck.cpp`：AVX2 のない CPU で落ちる前に止める（Windows だけ。BZ-16 と同じ）
 - `tests/EngineTest.cpp`：音源の検査と試聴用 WAV。`tests/PluginTest.cpp`：プラグイン本体の検査と画面の PNG
 
 ## 音源の作り
@@ -170,6 +172,9 @@ cmake --build build --config Release --target RN64_VST3 RN64_Standalone RN64Engi
 
 ## テスト
 `powershell -ExecutionPolicy Bypass -File scripts\test.ps1` で、下の 3 つをビルドして同時に走らせます（結果は `build/test-logs`）。`scripts\validate.ps1` は、ビルドした VST3 を pluginval（強さ 10、順番を変えて 3 回）で検査します。`build/tools/pluginval/validator.exe` があれば、Steinberg の VST3 validator も走らせます。
+
+### Mac（試作中）
+Mac がないので、GitHub Actions でビルドと検査をします（`.github/workflows/mac.yml`）。名前が `mac/` で始まるブランチにプッシュすると動きます。Apple シリコンと Intel の両方で動く VST3・AU・Standalone を作り、検査（`scripts/test.sh`）、pluginval、auval を走らせ、画面の画像（`RN64ManualShots <フォルダー> --check`）も残します。
 
 - `build/Release/RN64EngineTest.exe [出力フォルダー]`：無作為のキットを乱打して、演奏中に膨らまないことと、手を止めたあと減ることを確かめます（半分は、つまみの上限の 80 倍の結合で）。共鳴の量、結合による音程のずれ、処理速度も測ります。
 - `build/Release/RN64PluginTest.exe [出力フォルダー]`：MIDI の時刻、画面からの打撃、状態の保存、値の文字入力。

@@ -1,0 +1,119 @@
+# RN-64 の Mac 版の試作: ビルドと検査だけ。リリースは作らない。
+# 名前が mac/ で始まるブランチにプッシュしたときと、手で始めたときに動く
+name: Mac
+
+on:
+  push:
+    branches: ['mac/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - name: Configure
+        run: |
+          xcodebuild -version
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build build --target RN64_VST3 RN64_AU RN64_Standalone RN64EngineTest RN64PluginTest RN64RealtimeTest RN64ManualShots -- -k 0 2>&1 | tee build/build.log || {
+            text=$(grep -E 'error:|ld: |Undefined symbols|^  "' build/build.log | sort -u | head -40)
+            text=${text//'%'/%25}; echo "::error title=Build::${text//$'\n'/%0A}"; exit 1; }
+
+      - name: Check the built files
+        run: |
+          cd build/RN64_artefacts/Release
+          for b in VST3/RN-64.vst3/Contents/MacOS/RN-64 AU/RN-64.component/Contents/MacOS/RN-64 Standalone/RN-64.app/Contents/MacOS/RN-64; do
+            echo "$b: $(lipo -archs "$b")"
+            [ "$(lipo -archs "$b" | tr ' ' '\n' | sort | xargs)" = "arm64 x86_64" ] || { echo "::error::$b is not built for both CPU types"; exit 1; }
+          done
+
+      - name: Test (Apple silicon)
+        id: tests
+        run: bash scripts/test.sh arm64
+
+      - name: Test (Intel, through Rosetta)
+        if: ${{ !cancelled() && steps.tests.conclusion != 'skipped' }}
+        run: |
+          arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
+          bash scripts/test.sh x86_64
+
+      # 署名は仮のもの（ad hoc）。この後は、ここで入れたものを検査する
+      - name: Pack and install
+        run: |
+          mkdir -p "release/RN-64 Mac trial" ~/Library/Audio/Plug-Ins/VST3 ~/Library/Audio/Plug-Ins/Components
+          for b in VST3/RN-64.vst3 AU/RN-64.component Standalone/RN-64.app; do
+            p="release/RN-64 Mac trial/${b##*/}"
+            ditto "build/RN64_artefacts/Release/$b" "$p"
+            codesign --force --deep --sign - "$p"
+            codesign --verify --deep --strict "$p"
+          done
+          ditto "release/RN-64 Mac trial/RN-64.vst3" ~/Library/Audio/Plug-Ins/VST3/RN-64.vst3
+          ditto "release/RN-64 Mac trial/RN-64.component" ~/Library/Audio/Plug-Ins/Components/RN-64.component
+          (cd release && ditto -c -k --keepParent "RN-64 Mac trial" RN-64-mac-trial.zip && rm -r "RN-64 Mac trial")
+
+      - name: pluginval (VST3 and AU, as installed)
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/pluginval.zip" https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          echo "3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f  $RUNNER_TEMP/pluginval.zip" | shasum -a 256 -c
+          ditto -x -k "$RUNNER_TEMP/pluginval.zip" "$RUNNER_TEMP"
+          mkdir -p build/pluginval
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          bad=0
+          for p in "$HOME/Library/Audio/Plug-Ins/VST3/RN-64.vst3" "$HOME/Library/Audio/Plug-Ins/Components/RN-64.component"; do
+            name=${p##*.}
+            if "$RUNNER_TEMP/pluginval.app/Contents/MacOS/pluginval" --strictness-level 10 --repeat 3 --randomise --validate "$p" >"build/pluginval/$name.txt" 2>&1; then
+              echo "passed  $name"
+            else
+              bad=1; text=$(grep -E '!!!|FAILED|rror' "build/pluginval/$name.txt" | head -20; tail -n 15 "build/pluginval/$name.txt")
+              text=${text//'%'/%25}; echo "::error title=pluginval $name::${text//$'\n'/%0A}"
+            fi
+          done
+          exit $bad
+
+      - name: auval (Apple's AU check, used by Logic Pro)
+        run: |
+          auval -v aumu Rn64 Tyos >build/auval.txt 2>&1 && grep -i 'validation succeeded' build/auval.txt || {
+            text=$(grep -iE 'error|fail|warn' build/auval.txt | head -20; tail -n 10 build/auval.txt)
+            text=${text//'%'/%25}; echo "::error title=auval::${text//$'\n'/%0A}"; exit 1; }
+
+      - name: Screenshots
+        continue-on-error: true
+        run: |
+          build/RN64ManualShots "$PWD/build/shots" --check
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-trial
+          path: release/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Keep the logs and the screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-logs
+          path: |
+            build/shots/
+            build/build.log
+            build/auval.txt
+            build/pluginval/
+            build/test-logs/**/*.txt
+          retention-days: 14

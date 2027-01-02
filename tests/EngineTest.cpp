@@ -84,8 +84,13 @@ static double findFreq (const std::vector<float>& x, size_t a, size_t n, double 
 
 static void writeWav (const std::string& path, const std::vector<float>& L, const std::vector<float>& R, int fs)
 {
+#ifdef _MSC_VER
     FILE* f = nullptr;
-    if (fopen_s (&f, path.c_str(), "wb") != 0 || ! f) { std::printf ("cannot write %s\n", path.c_str()); return; }
+    if (fopen_s (&f, path.c_str(), "wb") != 0) f = nullptr;
+#else
+    FILE* f = std::fopen (path.c_str(), "wb");
+#endif
+    if (! f) { std::printf ("cannot write %s\n", path.c_str()); return; }
     auto u32 = [f] (std::uint32_t x) { fwrite (&x, 4, 1, f); };
     auto u16 = [f] (std::uint16_t x) { fwrite (&x, 2, 1, f); };
     const auto bytes = (std::uint32_t) L.size() * 4;

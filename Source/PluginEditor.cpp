@@ -2,6 +2,7 @@
 #include "KitFile.h"
 #include "BrandData.h"
 #include "ParamHelp.h"
+#include "UIFont.h"
 
 namespace
 {
@@ -14,9 +15,9 @@ constexpr std::array<std::pair<const char*, const char*>, 7> kGlobalKnobs { { { 
 constexpr const char* kKeys = "ZXCVASDFQWER1234";  // パッドの番号の順 (左下から)
 }
 
-// Windows に入っている書体を使う。ない環境では既定の書体になる
-static juce::Font textFont (float h, bool bold = true) { return juce::Font (juce::FontOptions ("Bahnschrift", h, bold ? juce::Font::bold : juce::Font::plain)); }
-static juce::Font titleFont (float h) { return juce::Font (juce::FontOptions ("Arial Black", h, juce::Font::plain)).withHorizontalScale (1.12f); }
+static juce::Font textFont (float h, bool bold = true) { return UIFont::text (h, bold); }
+static juce::Font titleFont (float h) { return UIFont::title (h); }
+static juce::Font sentenceFont (float h, int style = juce::Font::plain) { return UIFont::sentence (h, style); }
 
 // 黒い影の付いた、太い枠の四角
 static void drawBox (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill, float line, float shadow = 0)
@@ -155,12 +156,11 @@ juce::Label* RN64Editor::Look::createSliderTextBox (juce::Slider& s)
 // 説明文: 1 行目 (名前) は太字
 static juce::TextLayout layoutTooltip (const juce::String& tip)
 {
-    auto font = [] (int style) { return juce::Font (juce::FontOptions ("Yu Gothic UI", 15.0f, style)); };
     const auto head = tip.upToFirstOccurrenceOf ("\n", false, false), rest = tip.fromFirstOccurrenceOf ("\n", true, false);
     juce::AttributedString s;
     s.setJustification (juce::Justification::centredLeft);
-    s.append (head, font (juce::Font::bold), kInk);
-    s.append (rest, font (juce::Font::plain), kInk);
+    s.append (head, sentenceFont (15.0f, juce::Font::bold), kInk);
+    s.append (rest, sentenceFont (15.0f), kInk);
     juce::TextLayout layout;
     layout.createLayoutWithBalancedLineLengths (s, 380.0f);
     return layout;
@@ -206,8 +206,6 @@ RN64Editor::About::About (juce::AudioProcessor::WrapperType type) : wrapper (typ
         addAndMakeVisible (*l);
     }
 }
-
-static juce::Font sentenceFont (float h) { return juce::Font (juce::FontOptions ("Yu Gothic UI", h, juce::Font::plain)); }
 
 void RN64Editor::About::applyLanguage()
 {
