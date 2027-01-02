@@ -16,6 +16,7 @@ TUNE = dict(P=dict(t1=(248, .42, 3.38), t2=(202, .46, 3.12), t3=(163, .5, 2.75),
 
 class Duet(Solo):
     note, feet, players = NAMES, {'Pk', 'Pp', 'Ck', 'CK', 'Cp'}, 'PC'
+    panel = True  # False なら、パネルの場面を、その楽器を叩く奏者の映像に替える
     def __init__(s, seed):
         super().__init__(seed); s.who = 'P'; s.queue = []; s.every = 4; s.count = 0; s.flip = {}; s.grid = (0, 110)
     def put(s, t, name, v, foot=False):
@@ -33,6 +34,7 @@ class Duet(Solo):
         s.who = 'C'; s.bar(bpm, beats, *[q for q in C.split('|') if q.strip()], to=to, g=g if gc is None else gc)
     def shots(s, every, *names): s.every, s.count, s.queue = every, 0, list(names)
     def view(s, name):
+        if name[:2] == 'ui' and not s.panel: n = name[3:].split('/')[0]; name = 'back' if n == 'b' else name[2] + ('low' if n == 'k' else 'toms')
         if name[:2] == 'ui': s.ui(NAMES[name[2:].split('/')[0]] - 36, (name + '/pads').split('/')[1]); return
         a, b = VIEWS[name]; s.flip[name] = not s.flip.get(name, False)
         s.cam(*((a, b) if s.flip[name] else (b, a)))
@@ -67,7 +69,7 @@ def setup(s):
     for n in ('k', 'K'): s.knob(0, 'C', n, tune=49 if n == 'k' else 51, decay=.6, level=1.7 if n == 'k' else 1.35, bend=9, hardness=.5)
     s.knob(0, 'C', 's', tune=226, decay=.42, level=1.1, wires=.62); s.knob(0, 'C', 'q', level=1.2)
     for i in (38, 40, 42): s.do(f'choke {i} 2')  # 2 人のハイハットは別々に止まる
-    s.glob(0, roomtype=1, roomamount=.32, gatetype=0, gatetime=.26, coupling=.5, link=.45)
+    s.glob(0, roomtype=1, roomamount=.32, gatetype=0, gatetime=.26, coupling=.5, link=.45, human=.35)  # human: 叩くたびに、打点と硬さを少し変える
 
 def gated(s, on, dur=.2, amount=.62):
     for n in TOMS['P'] + ['s']: s.knob(dur, 'P', n, gate=amount if on else 0)
@@ -305,8 +307,8 @@ def breathe(s, seed=7):
     s.ev.sort()
 
 PARTS = [('stools', stools), ('to_kits', to_kits), ('tribal', tribal), ('trades', trades), ('spaces', spaces), ('fusion', fusion), ('mallets', mallets), ('hocket', hocket), ('twin', twin), ('shuffle', shuffle), ('finale', finale)]
-def duet():
-    s = Duet(66); s.rest(.6); setup(s); s.marks = []
+def duet(panel=True):
+    s = Duet(66); s.panel = panel; s.rest(.6); setup(s); s.marks = []
     for name, part in PARTS: s.marks.append(s.t); part(s)
     s.end = s.bars[-1] + 7.5; s.ev.sort(); s.names = [n for n, _ in PARTS]; breathe(s)
     s.kits, s.seats, s.timeline = stage(s)

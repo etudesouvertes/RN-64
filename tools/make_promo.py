@@ -2,7 +2,8 @@
 # duet は、2 人の奏者のデュオ (promo_duet.py)。
 # bozzio は、調律した巨大なキットの独奏 (promo_bozzio.py)。
 # bigkit は、RN-64 を 2 台使う 128 パッドのキットの独奏 (promo_bigkit.py)。
-# 使い方: python tools/make_promo.py short|long|duet|bozzio|bigkit <出力フォルダー> [--audio | --stills <秒ごと>] [--jobs N]
+# 使い方: python tools/make_promo.py short|long|duet|bozzio|bigkit <出力フォルダー> [--audio | --stills <秒ごと>] [--jobs N] [--no-panel]
+# --no-panel は duet だけ。プラグインの画面を映さず、duet_nopanel として書き出す
 import argparse, os, shutil, subprocess, sys, wave
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -96,13 +97,15 @@ def loudness(x):  # ITU-R BS.1770 (48 kHz)
     p2 = p[L > -70]; r = -.691 + 10 * np.log10(p2.mean()) - 10; return -.691 + 10 * np.log10(p[(L > -70) & (L > r)].mean())
 
 def main():
-    a = argparse.ArgumentParser(); a.add_argument('which', choices=['short', 'long', 'duet', 'bozzio', 'bigkit']); a.add_argument('out'); a.add_argument('--audio', action='store_true'); a.add_argument('--stills', type=float); a.add_argument('--jobs', type=int, default=12); a = a.parse_args()
-    work = os.path.join(a.out, a.which + '_work'); os.makedirs(work, exist_ok=True); script = os.path.join(work, 'script.txt')
+    a = argparse.ArgumentParser(); a.add_argument('which', choices=['short', 'long', 'duet', 'bozzio', 'bigkit']); a.add_argument('out'); a.add_argument('--audio', action='store_true'); a.add_argument('--stills', type=float); a.add_argument('--jobs', type=int, default=12); a.add_argument('--no-panel', action='store_true'); p = a; a = p.parse_args()
+    if a.no_panel and a.which != 'duet': p.error('--no-panel works with duet only')
+    name = a.which + ('_nopanel' if a.no_panel else '')
+    work = os.path.join(a.out, name + '_work'); os.makedirs(work, exist_ok=True); script = os.path.join(work, 'script.txt')
     wav = os.path.join(work, 'audio.wav'); before = open(script, encoding='utf-8').read() if os.path.exists(script) and os.path.exists(wav) else None
     if a.which == 'duet': from promo_duet import duet
     if a.which == 'bozzio': from promo_bozzio import bozzio
     if a.which == 'bigkit': from promo_bigkit import bigkit
-    s = duet() if a.which == 'duet' else bigkit() if a.which == 'bigkit' else bozzio() if a.which == 'bozzio' else solo(a.which == 'long'); write_script(s, script); print('%s: %.1f s, parts from %s' % (a.which, s.end, ['%.1f' % m for m in s.marks]))
+    s = duet(not a.no_panel) if a.which == 'duet' else bigkit() if a.which == 'bigkit' else bozzio() if a.which == 'bozzio' else solo(a.which == 'long'); write_script(s, script); print('%s: %.1f s, parts from %s' % (a.which, s.end, ['%.1f' % m for m in s.marks]))
     heard = lambda text: text and [q for q in text.split('\n') if q.split(' ')[0] in ('on', 'ramp', 'load', 'choke', 'pedal', 'end')]
     if heard(before) != heard(open(script, encoding='utf-8').read()):  # 音に関わる行が前と同じなら、音は作り直さない
         units = 1 + (max(s.note.values()) - 36 >= 64)  # 使う RN-64 の台数。2 台は並べて計算し、音を足す
@@ -118,11 +121,11 @@ def main():
         if p.wait() or e.returncode: raise SystemExit(f'failed at frame {args}')
     if a.stills:
         step = int(a.stills * FPS); n = (total + step - 1) // step
-        run((0, total, step), ['-vf', f'scale=640:-1,tile=5x{(n + 4) // 5}', '-frames:v', '1', os.path.join(a.out, a.which + '_stills.png')]); return
+        run((0, total, step), ['-vf', f'scale=640:-1,tile=5x{(n + 4) // 5}', '-frames:v', '1', os.path.join(a.out, name + '_stills.png')]); return
     size = FPS * 6; parts = [(i, min(total, i + size)) for i in range(0, total, size)]; names = [os.path.join(work, f'part{i:03d}.mp4') for i in range(len(parts))]
     enc = ['-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-c:v', 'libx264', '-preset', 'medium', '-crf', '17', '-threads', '2']
     with ThreadPoolExecutor(a.jobs) as ex: list(ex.map(lambda q: run(q[0], enc + [q[1]]), zip(parts, names)))
-    lst = os.path.join(work, 'parts.txt'); open(lst, 'w').write(''.join(f"file '{os.path.basename(n)}'\n" for n in names)); out = os.path.join(a.out, f'RN-64_intro_{a.which}.mp4')
+    lst = os.path.join(work, 'parts.txt'); open(lst, 'w').write(''.join(f"file '{os.path.basename(n)}'\n" for n in names)); out = os.path.join(a.out, f'RN-64_intro_{name}.mp4')
     subprocess.run([ff, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', lst, '-i', wav, '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '320k', '-shortest', '-movflags', '+faststart', out], check=True)
     for n in names: os.remove(n)
     print(out, os.path.getsize(out) // 1000000, 'MB')
